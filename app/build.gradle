@@ -1,0 +1,56 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.syx.android'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.syx.android'
+        minSdk 23
+        targetSdk 35
+        def ciRunNum = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
+        versionCode 25 + ciRunNum
+        versionName '1.0.6'
+    }
+
+    signingConfigs {
+        syxSign {
+            storeFile file('syxdroid-release.keystore')
+            storePassword 'syxdroid123'
+            keyAlias 'syxdroid'
+            keyPassword 'syxdroid123'
+            v1SigningEnabled true
+            v2SigningEnabled true
+        }
+    }
+
+    buildTypes {
+        debug {
+            debuggable false
+            signingConfig signingConfigs.syxSign
+        }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.syxSign
+        }
+    }
+
+    applicationVariants.all { variant ->
+        variant.outputs.all {
+            outputFileName = "SyxDroid v1.0.6.apk"
+        }
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}
+
+dependencies {
+    implementation files('libs/SongsOfSyx-android.jar')
+    implementation 'org.tukaani:xz:1.9'
+    implementation 'com.github.luben:zstd-jni:1.5.6-6@aar'
+}

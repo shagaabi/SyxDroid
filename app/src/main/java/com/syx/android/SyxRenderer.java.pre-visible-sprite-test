@@ -1,0 +1,206 @@
+package com.syx.android;
+
+import android.opengl.GLES20;
+import android.opengl.GLES30;
+import android.opengl.GLSurfaceView;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.opengles.GL10;
+
+/** Editable, saveable procedural world renderer. */
+public class SyxRenderer implements GLSurfaceView.Renderer {
+    public interface InfoListener { void onInfo(String info); }
+    private static final int TILE_SIZE=64, ATLAS_COLUMNS=4;
+    private static final float EDGE=.92f, SPAN=EDGE*2f;
+    private final InfoListener listener;
+    private SyxWorldMap world=new SyxWorldMap(32,32,20261113L);
+    private int program,textureUniform=-1,panUniform=-1,zoomUniform=-1;
+    private SyxMesh mesh;
+    private SyxTexture2D texture;
+    private SyxSpriteBatch pointSpriteBatch;
+    private String spriteStatus="not run";
+    private int surfaceWidth=1,surfaceHeight=1;
+    private SyxTextureAtlas atlas;
+    private volatile float panX=0,panY=0,zoom=1f;
+    private volatile boolean editMode=false;
+    private volatile String selection="none",message="World ready";
+    private String caps="",fbo="not run",meshStatus="not run",atlasStatus="not run";
+
+    private static final String VS="#version 300 es\nprecision highp float;precision highp int;\n"+
+        "layout(location=0) in vec2 aPosition;layout(location=1) in vec3 aColor;"+
+        "layout(location=2) in vec2 aTexCoord;layout(location=3) in uint aTag;"+
+        "uniform vec2 uPan;uniform float uZoom;out vec3 vColor;out vec2 vTexCoord;flat out uint vTag;"+
+        "void main(){gl_Position=vec4((aPosition+uPan)*uZoom,0,1);vColor=aColor;vTexCoord=aTexCoord;vTag=aTag;}";
+    private static final String FS="#version 300 es\nprecision mediump float;precision highp int;"+
+        "in vec3 vColor;in vec2 vTexCoord;flat in uint vTag;uniform sampler2D uTexture;out vec4 outColor;"+
+        "void main(){float m=(vTag==1u)?1.0:0.96;outColor=texture(uTexture,vTexCoord)*vec4(vColor*m,1);}";
+
+    public SyxRenderer(InfoListener l){listener=l;}
+    public void panBy(float x,float y){panX+=x/zoom;panY+=y/zoom;report();}
+    public void zoomBy(float f){zoom=Math.max(.65f,Math.min(3.5f,zoom*f));report();}
+    public void setEditMode(boolean enabled){editMode=enabled;message=enabled?"EDIT MODE: tap cycles terrain":"INSPECT MODE: tap selects";report();}
+    public boolean isEditMode(){return editMode;}
+
+    public void tapAt(float nx,float ny){
+        float wx=nx/zoom-panX,wy=ny/zoom-panY;
+        int x=(int)Math.floor((wx+EDGE)/SPAN*world.getWidth());
+        int y=(int)Math.floor((wy+EDGE)/SPAN*world.getHeight());
+        if(x<0||x>=world.getWidth()||y<0||y>=world.getHeight()){
+            selection="outside map";report();return;
+        }
+        if(editMode){
+            int next=(world.getTerrain(x,y)+1)%4;
+            world.setTerrain(x,y,next);
+            rebuildMesh();
+            message="Changed tile to "+name(next);
+        }else{
+            message="Inspecting tile";
+        }
+        selection="("+x+", "+y+") - "+name(world.getTerrain(x,y));
+        report();
+    }
+    public byte[] saveWorldBytes(){return world.toBytes();}
+    public void loadWorldBytes(byte[] bytes){
+        SyxWorldMap loaded=SyxWorldMap.fromBytes(bytes);
+        world=loaded;selection="none";message="World loaded";
+        rebuildMesh();report();
+    }
+
+    private String name(int t){switch(t){case 0:return "Grass";case 1:return "Dirt";case 2:return "Water";case 3:return "Stone";default:return "?";}}
+
+    @Override public void onSurfaceCreated(GL10 gl,EGLConfig cfg){
+        GLES20.glClearColor(.035f,.055f,.065f,1);
+        testFbo();readCaps();release();
+        try{
+            int vs=shader(GLES20.GL_VERTEX_SHADER,VS),fs=shader(GLES20.GL_FRAGMENT_SHADER,FS);
+            program=GLES20.glCreateProgram();GLES20.glAttachShader(program,vs);GLES20.glAttachShader(program,fs);
+            GLES20.glLinkProgram(program);GLES20.glDeleteShader(vs);GLES20.glDeleteShader(fs);
+            int[] ok=new int[1];GLES20.glGetProgramiv(program,GLES20.GL_LINK_STATUS,ok,0);
+            if(ok[0]==0)throw new RuntimeException(GLES20.glGetProgramInfoLog(program));
+            textureUniform=GLES20.glGetUniformLocation(program,"uTexture");
+            panUniform=GLES20.glGetUniformLocation(program,"uPan");zoomUniform=GLES20.glGetUniformLocation(program,"uZoom");
+            if(textureUniform<0||panUniform<0||zoomUniform<0)throw new RuntimeException("Missing shader uniform");
+            createAtlas();rebuildMesh();
+            try {
+                pointSpriteBatch = new SyxSpriteBatch();
+                spriteStatus = "PASS (sprite shader linked)";
+            } catch (Throwable e) {
+                spriteStatus = "FAILED: " + e.getMessage();
+                android.util.Log.e("SyxDroid-Sprite",
+                    "Sprite batch initialization failed", e);
+            }
+        }catch(Throwable e){meshStatus="FAILED: "+e.getMessage();release();android.util.Log.e("SyxDroid-Edit","Renderer failed",e);}
+        report();
+    }
+    private void createAtlas(){
+        int w=TILE_SIZE*ATLAS_COLUMNS,h=TILE_SIZE;
+        ByteBuffer p=ByteBuffer.allocateDirect(w*h*4).order(ByteOrder.nativeOrder());
+        int[][] c={{48,142,64,24,92,43},{150,105,57,103,68,35},{35,112,190,15,63,132},{145,151,158,83,91,101}};
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+            int[] a=c[x/TILE_SIZE];int o=((((x%TILE_SIZE)/8)+(y/8))%2==0)?0:3;
+            p.put((byte)a[o]).put((byte)a[o+1]).put((byte)a[o+2]).put((byte)255);
+        }
+        p.flip();texture=new SyxTexture2D(w,h,p);atlas=new SyxTextureAtlas(w,h,TILE_SIZE,TILE_SIZE);
+        atlasStatus="PASS (4 terrain atlas regions)";
+    }
+    private void rebuildMesh(){
+        if(mesh!=null){mesh.dispose();mesh=null;}
+        if(atlas==null)return;
+        int w=world.getWidth(),h=world.getHeight(),count=w*h,stride=32;
+        ByteBuffer v=ByteBuffer.allocateDirect(count*4*stride).order(ByteOrder.nativeOrder());
+        ByteBuffer ix=ByteBuffer.allocateDirect(count*12).order(ByteOrder.nativeOrder());
+        float cell=SPAN/w;
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+            int t=world.getTerrain(x,y);SyxTextureAtlas.Region r=atlas.region(t,0);
+            float x0=-EDGE+x*cell,x1=x0+cell,y0=-EDGE+y*cell,y1=y0+cell;int tag=(x+y)&1;
+            vertex(v,x0,y0,r.u0,r.v0,tag);vertex(v,x1,y0,r.u1,r.v0,tag);
+            vertex(v,x1,y1,r.u1,r.v1,tag);vertex(v,x0,y1,r.u0,r.v1,tag);
+            int b=(y*w+x)*4;
+            ix.putShort((short)b).putShort((short)(b+1)).putShort((short)(b+2));
+            ix.putShort((short)b).putShort((short)(b+2)).putShort((short)(b+3));
+        }
+        v.flip();ix.flip();
+        SyxMesh.Attribute[] a={
+            new SyxMesh.Attribute(0,2,GLES30.GL_FLOAT,false,false,stride,0),
+            new SyxMesh.Attribute(1,3,GLES30.GL_FLOAT,false,false,stride,8),
+            new SyxMesh.Attribute(2,2,GLES30.GL_FLOAT,false,false,stride,20),
+            new SyxMesh.Attribute(3,1,GLES30.GL_UNSIGNED_INT,false,true,stride,28)};
+        mesh=new SyxMesh(v,ix,count*6,a,GLES30.GL_UNSIGNED_SHORT);
+        meshStatus="PASS ("+count+" editable tiles, one indexed draw call)";
+    }
+    private static void vertex(ByteBuffer b,float x,float y,float u,float v,int tag){
+        b.putFloat(x).putFloat(y).putFloat(1).putFloat(1).putFloat(1).putFloat(u).putFloat(v).putInt(tag);
+    }
+    private int shader(int type,String src){
+        int s=GLES20.glCreateShader(type);GLES20.glShaderSource(s,src);GLES20.glCompileShader(s);
+        int[] ok=new int[1];GLES20.glGetShaderiv(s,GLES20.GL_COMPILE_STATUS,ok,0);
+        if(ok[0]==0){String e=GLES20.glGetShaderInfoLog(s);GLES20.glDeleteShader(s);throw new RuntimeException(e);}return s;
+    }
+    private void testFbo(){
+        SyxTexture2D t=null;SyxFramebuffer f=null;
+        try{ByteBuffer p=ByteBuffer.allocateDirect(64).order(ByteOrder.nativeOrder());
+            for(int i=0;i<16;i++)p.put((byte)80).put((byte)150).put((byte)120).put((byte)255);
+            p.flip();t=new SyxTexture2D(4,4,p);f=new SyxFramebuffer(4,4,t);fbo="PASS (RGBA8 texture + complete FBO)";
+        }catch(Throwable e){fbo="FAILED: "+e.getMessage();}
+        finally{if(f!=null)f.dispose();else if(t!=null)t.dispose();GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER,0);}
+    }
+    private void readCaps(){
+        String ver=GLES20.glGetString(GLES20.GL_VERSION),vendor=GLES20.glGetString(GLES20.GL_VENDOR);
+        String gpu=GLES20.glGetString(GLES20.GL_RENDERER),glsl=GLES20.glGetString(GLES20.GL_SHADING_LANGUAGE_VERSION);
+        int ma=0,mi=0;if(ver!=null){Matcher m=Pattern.compile("OpenGL ES (\\d+)\\.(\\d+)").matcher(ver);if(m.find()){ma=Integer.parseInt(m.group(1));mi=Integer.parseInt(m.group(2));}}
+        int[] q=new int[1];GLES20.glGetIntegerv(0x8824,q,0);int db=q[0];GLES20.glGetIntegerv(0x8CDF,q,0);int ca=q[0];
+        boolean es=ma>3||(ma==3&&mi>=2);String geom="not tested";
+        if(es){String src="#version 320 es\nlayout(points) in;layout(points,max_vertices=1) out;void main(){gl_Position=gl_in[0].gl_Position;EmitVertex();EndPrimitive();}";
+            int s=GLES20.glCreateShader(0x8DD9);GLES20.glShaderSource(s,src);GLES20.glCompileShader(s);GLES20.glGetShaderiv(s,GLES20.GL_COMPILE_STATUS,q,0);
+            geom=q[0]==GLES20.GL_TRUE?"compiled":"FAILED";GLES20.glDeleteShader(s);}
+        caps=String.format(Locale.US,"SYXDROID v1.1 | GLES %d.%d | ES 3.2: %s\nGeometry shader: %s | MRT: %d draw buffers / %d attachments\nGPU: %s | %s\nGLSL: %s",
+            ma,mi,es?"YES":"NO",geom,db,ca,vendor==null?"unknown":vendor,gpu==null?"unknown":gpu,glsl==null?"unknown":glsl);
+    }
+    private void release(){
+        if(pointSpriteBatch!=null){
+            pointSpriteBatch.dispose();
+            pointSpriteBatch=null;
+        }
+        if(mesh!=null){mesh.dispose();mesh=null;}if(texture!=null){texture.dispose();texture=null;}atlas=null;
+        if(program!=0){GLES20.glDeleteProgram(program);program=0;}textureUniform=panUniform=zoomUniform=-1;}
+    private void report(){
+        String s=caps+"\nAndroid texture/FBO: "+fbo+"\nWorld mesh: "+meshStatus+"\nTerrain atlas: "+atlasStatus+
+            "\nSprite batch: "+spriteStatus+"\nWORLD: "+world.getWidth()+" x "+world.getHeight()+" ("+(world.getWidth()*world.getHeight())+" tiles)"+
+            "\nGRASS: "+world.countTerrain(0)+" | DIRT: "+world.countTerrain(1)+" | WATER: "+world.countTerrain(2)+" | STONE: "+world.countTerrain(3)+
+            "\nEDIT MODE: "+(editMode?"ON":"OFF")+" | ZOOM: "+String.format(Locale.US,"%.2fx",zoom)+
+            "\nSELECTED: "+selection+"\n"+message+"\nDRAG: PAN | PINCH: ZOOM | TAP: INSPECT / EDIT";
+        if(listener!=null)listener.onInfo(s);android.util.Log.i("SyxDroid-Edit",s.replace('\n',' '));
+    }
+    @Override public void onSurfaceChanged(GL10 gl,int w,int h){
+        surfaceWidth=Math.max(1,w);
+        surfaceHeight=Math.max(1,h);
+        GLES20.glViewport(0,0,w,h);
+    }
+    @Override public void onDrawFrame(GL10 gl){
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        if(program!=0&&mesh!=null&&texture!=null){
+            GLES20.glUseProgram(program);GLES20.glUniform2f(panUniform,panX,panY);GLES20.glUniform1f(zoomUniform,zoom);
+            texture.bind(0);GLES20.glUniform1i(textureUniform,0);mesh.draw();
+
+            if(pointSpriteBatch!=null){
+                pointSpriteBatch.addSprite(
+                    32,32,128,128,
+                    0,0,64,64,
+                    0x7F7F7FFF
+                );
+                pointSpriteBatch.draw(
+                    texture.getId(),
+                    texture.getWidth(),
+                    texture.getHeight(),
+                    surfaceWidth,
+                    surfaceHeight
+                );
+            }
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,0);GLES20.glUseProgram(0);
+        }
+    }
+}

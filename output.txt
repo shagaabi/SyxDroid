@@ -1,0 +1,3903 @@
+=== Generator.java ===
+package settlement.tilemap.generator;
+
+import static settlement.main.SETT.TERRAIN;
+import static settlement.main.SETT.THEIGHT;
+import static settlement.main.SETT.TWIDTH;
+
+import init.settings.S;
+import init.sprite.SPRITES;
+import settlement.main.CapitolArea;
+import settlement.main.SETT;
+import settlement.path.AvailabilityListener;
+import settlement.tilemap.TileMap;
+import settlement.tilemap.floor.TGrowth.Grower;
+import settlement.tilemap.terrain.TGrowable;
+import settlement.tilemap.terrain.Terrain.TerrainTile;
+import snake2d.util.color.COLOR;
+import snake2d.util.datatypes.COORDINATE;
+import snake2d.util.file.Alloc;
+import snake2d.util.rnd.RND;
+import snake2d.util.sets.LinkedList;
+import util.text.D;
+
+public final class Generator {
+
+	private static CharSequence ¤¤Generating = "Generating";
+	static {
+		D.ts(Generator.class);
+	}
+	
+	
+	public Generator(CapitolArea area) {
+
+		AvailabilityListener.listenAll(false);
+		
+		SPRITES.loader().print(¤¤Generating);
+
+		TileMap m = SETT.TILE_MAP(); 
+		
+		GeneratorUtil util = new GeneratorUtil();
+		
+		print("fertilizing");
+		new GeneratorFertilityInit(area, util);
+		
+		final LinkedList<COORDINATE> caves = new LinkedList<>();
+		print("mountainizing");
+		new GeneratorMountain(area, util);
+		print("making caves");
+		new GeneratorCave(area, util, caves);
+		
+		print("Generating Rivers");
+		new GeneratorRiver(area, util);
+		new GeneratorRiverSmall(area, util);
+		print("filling lakes");
+		new GeneratorLake(area, util);
+		new GeneratorWaterFin(area, util);
+		
+		print("filling oceans");
+		new GeneratorOcean(area, util);
+		
+
+		
+		if (!area.isBattle)
+			new GeneratorLakeExtra(area, util);
+		
+		SPRITES.loader().print("fish...");
+		new GeneratorFish(area, util);
+		
+		print("mineralizing");
+		new GeneratorMinerals(area, util);
+		
+		print("fertilizing");
+		new GeneratorGround(area, util);
+
+		SPRITES.loader().print("fertilizing again...");
+		new GeneratorFertilityFin(area, util);
+		
+		
+		
+		print("planting seeds");
+		
+
+		
+		new GeneratorGrowth();
+		if (!area.isBattle)
+			new GeneratorEdibles(area, util, caves);
+		
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			
+			if (TERRAIN().NADA.is(c) && SETT.MINERALS().amountInt.get(c) == 0) {
+				
+				Grower g = SETT.TILE_MAP().growth.type(c.x(), c.y());
+				if (g != null) {
+					double a = SETT.TILE_MAP().growth.growMaxAmount(c.x(), c.y(), g);
+					if (a > 0) {
+						g.setRoots(c.x(), c.y(), a);
+						TerrainTile t = TERRAIN().get(c);
+						if (t instanceof TGrowable) {
+							TGrowable gg = (TGrowable) t;
+							gg.resource.set(c, gg.size.get(c));
+						}
+					}
+				}
+			}
+		}
+		
+		
+		print("roads");
+		new GeneratorRoads(area);
+		
+		for (int y = 0; y < THEIGHT; y++) {
+			for (int x = 0; x < TWIDTH; x++) {
+				if (TERRAIN().NADA.is(x, y) && !TERRAIN().WATER.groundWater.is(x, y) && !TERRAIN().WATER.groundWaterSalt.is(x, y)) {
+					if (SETT.GROUND().MOISTURE_BASE.get(x, y) + 0.5 + SETT.ENV().map.WATER_SWEET.get(x, y) > 0.2) {
+						if (RND.oneIn(50))
+							TERRAIN().DECOR_MID.placeRaw(x, y);
+					}else if (RND.oneIn(200)) {
+						TERRAIN().DECOR_NO.placeRaw(x, y);
+					}
+					
+				}
+			}
+		}
+		
+		print("polishing..");
+		
+		
+		for (int y = 0; y < THEIGHT; y++) {
+			for (int x = 0; x < TWIDTH; x++) {
+				m.topology.get(x, y).placeFixed(x, y);
+				SETT.PATH().availability.updateAvailability(x, y);
+			}
+		}
+		
+		
+	
+		
+		
+		
+		print("painting minimap...");
+		
+		paintMinimap();
+		
+		AvailabilityListener.listenAll(true);
+		
+	}
+	
+	private int printI = 0;
+
+	
+	private void print(String debug) {
+		String s = ""+¤¤Generating;
+		for (int i = 0; i < printI; i++)
+			s += ".";
+		if (S.get().developer || S.get().debug) {
+			s += " " + debug;
+		}
+		printI++;
+		printI%= 6;
+		SPRITES.loader().print(s);
+	}
+	
+	public static void paintMinimap() {
+		byte[] cs = Alloc.bb(SETT.TWIDTH * SETT.TWIDTH * 4);
+		for (int y = 0; y < SETT.TWIDTH; y++) {
+			for (int x = 0; x < SETT.TWIDTH; x++) {
+
+				int i = (y * SETT.TWIDTH + x) * 4;
+
+				COLOR c = SETT.TILE_MAP().miniC(x, y);
+				
+				
+				cs[i + 0] = c.red();
+				cs[i + 1] = c.green();
+				cs[i + 2] = c.blue();
+				cs[i + 3] = (byte) 255;
+			}
+		}
+		SETT.MINIMAP().putPixels(cs);
+	}
+	
+
+
+}
+=== GeneratorCave.java ===
+package settlement.tilemap.generator;
+
+import static settlement.main.SETT.IN_BOUNDS;
+import static settlement.main.SETT.TERRAIN;
+import static settlement.main.SETT.THEIGHT;
+import static settlement.main.SETT.TWIDTH;
+
+import settlement.main.CapitolArea;
+import settlement.main.SETT;
+import snake2d.PathGame;
+import snake2d.PathTile;
+import snake2d.util.datatypes.COORDINATE;
+import snake2d.util.datatypes.Coo;
+import snake2d.util.datatypes.DIR;
+import snake2d.util.rnd.RND;
+import snake2d.util.sets.LinkedList;
+import util.GUTIL;
+
+class GeneratorCave {
+
+	
+	private final PathGame.PathFancy p = new PathGame.PathFancy(5000);
+	private final int caveSize;
+	private final double tunnels;
+	
+	GeneratorCave(CapitolArea area, GeneratorUtil util, LinkedList<COORDINATE> caves){
+		
+		int amount = (int) (util.json.d("CAVE_AMOUNT", 0, 1.0)*300);
+		caveSize = (int) (util.json.d("CAVE_SIZE", 0, 1.0)*30);
+		tunnels = util.json.d("CAVE_TUNNELS", 0, 1);
+		
+		for (int i = 0; i < amount; i++) {
+			int x = RND.rInt(TWIDTH);
+			int y = RND.rInt(THEIGHT);
+			if (cave(area, util, x, y)) {
+				caves.add(new Coo(x, y));
+			}
+			
+		}
+		
+		
+		GUTIL.flooder().init(this);
+		for (int y = 0; y < SETT.TWIDTH; y++) {
+			for (int x = 0; x < SETT.TWIDTH; x++) {
+				if (TERRAIN().CAVE.is(x, y))
+					GUTIL.flooder().pushSloppy(x, y, 0);
+			}
+		}
+		
+		while(GUTIL.flooder().hasMore()) {
+			PathTile t = GUTIL.flooder().pollSmallest();
+			TERRAIN().CAVE.placeRaw(t.x(), t.y());
+			
+			for (DIR d : DIR.ORTHO) {
+				if (!IN_BOUNDS(t, d))
+					continue;
+				if (TERRAIN().MOUNTAIN.is(t, d)) {
+					if (RND.oneIn(3)) {
+						GUTIL.flooder().pushSmaller(t, d, 1);
+					}else {
+						GUTIL.flooder().close(t, d, 0);
+					}
+				}
+				
+			}
+		}
+		GUTIL.flooder().done();
+		
+	}
+	
+	private boolean cave(CapitolArea area, GeneratorUtil util, int x, int y) {
+		
+		GUTIL.flooder().init(this);
+		LinkedList<Coo> coos = new LinkedList<>();
+		
+		util.polly.checkInit();
+		util.polly.checker.set(x, y, true);
+		
+		GUTIL.flooder().pushSloppy(x, y, 0);
+		
+		for (int i = RND.rInt(caveSize); i > 0; i--) {
+			int x2 = x + RND.rInt0(10+caveSize);
+			int y2 = y + RND.rInt0(10+caveSize);
+			if (SETT.IN_BOUNDS(x2, y2)) {
+				if (!util.polly.checker.is(x2, y2)) {
+					util.polly.checker.set(x2, y2, true);
+					GUTIL.flooder().pushSloppy(x2, y2, 0);
+					coos.add(new Coo(x2, y2));
+				}
+				
+			}
+		}
+		
+		while(GUTIL.flooder().hasMore()) {
+			PathTile t = GUTIL.flooder().pollSmallest();
+			if (!TERRAIN().MOUNTAIN.is(t)) {
+				GUTIL.flooder().done();
+				return false;
+			}
+			
+			for (DIR d : DIR.ORTHO) {
+				if (!IN_BOUNDS(t, d))
+					continue;
+				if (!util.polly.checker.is(t, d)) {
+					if (t.getValue() < 5)
+						GUTIL.flooder().pushSmaller(t, d, t.getValue()+d.tileDistance());
+				}else {
+					GUTIL.flooder().pushSmaller(t, d, 0);
+				}
+				
+			}
+		}
+		GUTIL.flooder().done();
+		GUTIL.flooder().init(this);
+		for (Coo c : coos) {
+			GUTIL.flooder().pushSloppy(c, 0);
+		}
+		
+		while(GUTIL.flooder().hasMore()) {
+			PathTile t = GUTIL.flooder().pollSmallest();
+			if (TERRAIN().MOUNTAIN.is(t)) {
+				TERRAIN().CAVE.placeRaw(t.x(), t.y());
+			}
+			
+			for (DIR d : DIR.ORTHO) {
+				if (!IN_BOUNDS(t, d))
+					continue;
+				if (util.polly.checker.is(t, d))
+					GUTIL.flooder().pushSmaller(t, d, 0);
+			}
+		}
+		GUTIL.flooder().done();
+//		if (RND.oneIn(2))
+//			tunnel(area, util,x, y);
+		
+		int a = RND.rInt((int) (1 + coos.size()*tunnels*10));
+		
+		for (int i = 0; i < a; i++) {
+			Coo c = coos.removeFirst();
+			tunnel(area, util,c.x(), c.y());
+			coos.add(c);
+		}
+			
+		
+		
+		return true;
+		
+	}
+	
+	private void tunnel (CapitolArea area, GeneratorUtil util, int startX, int startY) {
+		
+		final PathGame.COST cm = new PathGame.COST() {
+
+			@Override
+			public double getCost(int fromX, int fromY, int toX, int toY) {
+
+				if (!IN_BOUNDS(toX, toY))
+					return -1;
+
+				if (!util.polly.isEdge(toX, toY)) {
+					return 5;
+				}
+				
+				if (TERRAIN().MOUNTAIN.is(toX, toY))
+					return 1;
+				
+				if (TERRAIN().CAVE.is(toX, toY))
+					return 2;
+				
+				return 0;
+
+			}
+		};
+		
+		final PathGame.DEST dm = new PathGame.DEST() {
+			@Override
+			protected boolean isDest(int x, int y) {
+				if (TERRAIN().CAVE.is(x, y)) {
+					int d = Math.abs(x-startX);
+					d += Math.abs(y-startY);
+					return d > 60;
+				}
+				return !TERRAIN().MOUNTAIN.is(x, y);
+			}
+			
+			@Override
+			protected float getOptDistance(int x, int y) {
+				// TODO Auto-generated method stub
+				return 0;
+			}
+		};
+
+		if (!GUTIL.astar().getNearest(p, cm, dm, startX, startY)) {
+			return;
+		}
+
+		GUTIL.flooder().init(this);
+
+		int max = 60 + RND.rInt(60);
+		
+		do {
+			int x = p.x();
+			int y = p.y();
+			GUTIL.flooder().pushSmaller(x, y, 0);
+		} while (p.setNext() && max-- >= 0);
+
+		while (GUTIL.flooder().hasMore()) {
+			PathTile t = GUTIL.flooder().pollGreatest();
+			if (TERRAIN().MOUNTAIN.is(t))
+			TERRAIN().CAVE.placeRaw(t.x(), t.y());
+			if (TERRAIN().MOUNTAIN.is(t, DIR.E))
+				TERRAIN().CAVE.placeRaw(t.x()+1, t.y());
+			
+			
+			
+		}
+		
+		GUTIL.flooder().done();
+		
+	}
+	
+}
+=== GeneratorEdibles.java ===
+package settlement.tilemap.generator;
+
+import static settlement.main.SETT.MINERALS;
+import static settlement.main.SETT.TERRAIN;
+
+import init.resources.Growable;
+import init.resources.RESOURCES;
+import settlement.main.CapitolArea;
+import settlement.main.SETT;
+import settlement.tilemap.terrain.TGrowable;
+import snake2d.PathTile;
+import snake2d.util.datatypes.COORDINATE;
+import snake2d.util.datatypes.Coo;
+import snake2d.util.datatypes.DIR;
+import snake2d.util.datatypes.Rec;
+import snake2d.util.file.Alloc;
+import snake2d.util.rnd.RND;
+import snake2d.util.sets.LinkedList;
+import util.GUTIL;
+
+class GeneratorEdibles {
+	GeneratorUtil util;
+	
+	GeneratorEdibles(CapitolArea area, GeneratorUtil util, LinkedList<COORDINATE> caves) {
+		this.util = util;
+	
+		GUTIL.flooder().init(this);
+		double fTot = 0;
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			double ff = getValue(c.x(), c.y());
+			if (ff >= 0.1) {
+				fTot += ff;
+				GUTIL.flooder().pushSloppy(c, RND.rFloat()).setValue2(0);
+			}
+			
+		}
+		fTot /= SETT.TAREA;
+		fTot = Math.pow(fTot, 0.5);
+		fTot *= util.json.d("EDIBLES_AMOUNT", 0, 1);
+		
+		LinkedList<Coo> spots = new LinkedList<>();
+		util.polly.checkInit();
+		while(GUTIL.flooder().hasMore()) {
+			PathTile c = GUTIL.flooder().pollGreatest();
+			if (util.polly.checker.is(c))
+				continue;
+			util.polly.checker.set(c, true);
+			spots.add(new Coo(c));
+		}
+		
+		int[] amounts = Alloc.ii(RESOURCES.growable().all().size());
+		
+		fTot *= 4000;
+		fTot /= RESOURCES.growable().all().size();
+		
+		for (Growable g : RESOURCES.growable().all()) {
+			amounts[g.index()] = (int) (Math.sqrt(g.growthValue)*g.availability(area.climate())*fTot);
+		}
+
+		GUTIL.flooder().done();
+		
+		while(!spots.isEmpty()) {
+			COORDINATE c = spots.removeFirst();
+			if (!place(c.x(), c.y(), amounts))
+				break;
+		}
+		
+	}
+	
+	private boolean place(int x, int y, int[] amounts) {
+		int roff = RND.rInt(RESOURCES.growable().all().size());
+		
+		for (int i = 0; i < RESOURCES.growable().all().size(); i++) {
+			int k = (roff+i)%amounts.length;
+			int am = amounts[k];
+			if (am > 0) {
+				am -= mineralize(x, y, SETT.TERRAIN().GROWABLES.get(k), am);
+				amounts[k] = am;
+				return true;
+			}
+		}
+		return false;
+	}
+	
+	private double getValue(int x, int y) {
+		if (!SETT.IN_BOUNDS(x, y))
+			return -1;
+		if (!TERRAIN().NADA.is(x, y))
+			return -1;
+		if (MINERALS().getter.is(x, y))
+			return -1;
+		
+		double ff = SETT.GROUND().MOISTURE_BASE.get(x, y);
+		if (ff > 0.2) {
+			ff -= 0.2;
+			ff/= 0.8;
+			return ff;
+		}
+		return -1;
+	}
+	
+	private int mineralize(int x, int y, TGrowable g, int amount) {
+		
+		
+		Rec bound = new Rec();
+		bound.moveX1Y1(x, y);
+		double base = getValue(x, y);
+		if (base < 0)
+			return 0;
+
+		double radius = 1.0/(2 + RND.rFloat()*10);
+		
+		GUTIL.flooder().init(this);
+		GUTIL.flooder().pushSloppy(x, y, 1.0);
+		
+		double values = 0;
+		int size = 0;
+		while(GUTIL.flooder().hasMore()) {
+			PathTile t = GUTIL.flooder().pollGreatest();
+			double v = getValue(t.x(), t.y());
+			if (v < 0)
+				continue;
+			double pValue = t.getValue();
+			
+			size++;
+			values += pValue*getValue(t.x(), t.y());
+			bound.unify(t.x(), t.y());
+			
+			double dValue = (0.5 + Math.abs(base-v)*32)*radius;
+			
+			int di = RND.rInt(DIR.ALL.size());
+			for (int i = 0; i < DIR.ALL.size(); i++) {
+				DIR d = DIR.ALL.getC(i+di);
+				double vv = pValue - dValue*d.tileDistance();
+				if (SETT.IN_BOUNDS(t, d) && vv > 0) {
+					GUTIL.flooder().pushSmaller(t, d, vv);
+				}
+			}
+			
+		}
+		
+		
+	
+		if (values <= 0 || size <= 0) {
+			GUTIL.flooder().done();
+			return 0;
+		}
+		
+		double value = 1.0;
+		values *= g.size.max;
+		if (values > amount) {
+			value = amount/values;
+		}
+		
+		int total = 0;
+		
+		for (COORDINATE c : bound) {
+			x = c.x();
+			y = c.y();
+			if (GUTIL.flooder().hasBeenPushed(x,y)) {
+				double v = RND.rFloat1(0.2)*value*GUTIL.flooder().getValue(x,y)*(getValue(x,y));
+				v *= g.size.max;
+				int am = (int) v;
+				double d = v - am;
+				if (RND.rFloat() < d)
+					am++;
+				
+				if (am > 0) {
+					total += am;
+					g.placeFixed(x, y);
+					g.size.set(x, y, 1+am);
+					g.resource.set(x, y, 1+am);
+					SETT.TILE_MAP().growth.growable.get(g.growable.index()).set(x, y, am);
+					util.fer.increment(x, y, 0.5 + v/g.size.max);
+				}
+				
+			}
+		}
+	
+		GUTIL.flooder().done();
+		
+		if (total > 0 && amount < 3)
+			return amount;
+		return total;
+	}
+
+}
+=== GeneratorFertilityFin.java ===
+package settlement.tilemap.generator;
+
+import static settlement.main.SETT.THEIGHT;
+import static settlement.main.SETT.TWIDTH;
+
+import settlement.main.CapitolArea;
+import settlement.main.SETT;
+import snake2d.util.datatypes.COORDINATE;
+import snake2d.util.datatypes.Rec;
+
+class GeneratorFertilityFin {
+
+	static final double T_ROCK = 0.30;
+	
+	GeneratorFertilityFin(CapitolArea area, GeneratorUtil util) {
+		
+		SETT.GROUND().setColors(area.climate().colorGroundDry, area.climate().colorGroundWet, 0);
+		
+		for (int y = 0; y < THEIGHT; y++) {
+			for (int x = 0; x < TWIDTH; x++) {
+				if (SETT.TERRAIN().is(x, y)) {
+					SETT.TERRAIN().get(x, y).placeFixed(x, y);
+				}
+			}
+		}
+		
+		SETT.ENV().map.initWater();
+		
+		for (COORDINATE c : new Rec(SETT.TILE_BOUNDS)) {
+			
+			int x = c.x();
+			int y = c.y();
+
+			double v = util.fer.get(c.x(), c.y());			
+
+			util.fer.set(c, v);
+			v = util.fer.get(c.x(), c.y());
+			
+			
+			
+			SETT.GRASS().current.set(x, y, v);
+			
+			SETT.GRASS().grow(c.x(), c.y(), 16);
+			
+		}
+
+	}
+	
+
+
+
+}
+=== GeneratorFertilityInit.java ===
+package settlement.tilemap.generator;
+
+import settlement.main.CapitolArea;
+import settlement.main.SETT;
+import settlement.main.SettlementGrid;
+import snake2d.util.datatypes.COORDINATE;
+import snake2d.util.datatypes.DIR;
+import snake2d.util.misc.CLAMP;
+import snake2d.util.rnd.HeightMap;
+import world.WORLD;
+
+class GeneratorFertilityInit {
+
+	private final double aI = 1.0/SettlementGrid.QUAD_AREA;
+	
+	GeneratorFertilityInit(CapitolArea area, GeneratorUtil util) {
+		
+		
+		HeightMap ferMap = new HeightMap(SETT.TWIDTH, SETT.THEIGHT, 32, 2);
+		
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			
+			double base = getBase(area, c);
+			double f = ferMap.get(c);
+			double h = 1.0-util.height.get(c);
+			double res = get(base, f, h);
+			util.fer.set(c, res);
+			
+
+			
+			
+		}
+
+	}
+	
+	private double getBase(CapitolArea area, COORDINATE c) {
+		double v = 0;
+		int wx = area.tiles().x1() + c.x()/SettlementGrid.QUAD_SIZE;
+		int wy = area.tiles().y1() + c.y()/SettlementGrid.QUAD_SIZE;
+		
+		int dx = (c.x()%SettlementGrid.QUAD_SIZE)- SettlementGrid.QUAD_HALF;
+		int dy = (c.y()%SettlementGrid.QUAD_SIZE) -SettlementGrid.QUAD_HALF;
+		
+		double ax = Math.abs(dx)*(SettlementGrid.QUAD_SIZE-Math.abs(dy));
+		double ay = Math.abs(dy)*(SettlementGrid.QUAD_SIZE-Math.abs(dx));
+		double axy = Math.abs(dx)*Math.abs(dy);
+		double a = SettlementGrid.QUAD_AREA-ax-ay-axy;
+		
+		v += WORLD.GROUND().moisture.get(wx, wy)*a;
+		
+		for (DIR d : DIR.ALL) {
+			
+			if (d.x()*dx < 0)
+				continue;
+			if (d.y()*dy < 0)
+				continue;
+			
+			if (d.x() != 0 && d.y() != 0) {
+				v+= WORLD.MOISTURE().get(wx+d.x(), wy+d.y())*axy;
+			}else if (d.x() != 0) {
+				v+= WORLD.MOISTURE().get(wx+d.x(), wy)*ax;
+			}else if(d.y() != 0) {
+				v+= WORLD.MOISTURE().get(wx, wy+d.y())*ay;
+			}
+			
+		}
+		
+		
+		return v*aI;
+	}
+
+	static double get(double base, double fe, double hi) {
+
+		base = CLAMP.d(base, 0, 1)*0.7;
+		
+		double f = hi;
+		f = Math.pow(f, 1 + 8*(1-base));
+		//f = Math.pow(f, 1 + (1-base));
+		
+		f = CLAMP.d(base + f, 0, 1);
+		f -= 0.2*fe;
+
+		return CLAMP.d(f, 0, 1);
+	}
+
+
+
+}
+=== GeneratorFish.java ===
+package settlement.tilemap.generator;
+
+import static settlement.main.SETT.TERRAIN;
+
+import settlement.main.CapitolArea;
+import settlement.main.SETT;
+import snake2d.PathTile;
+import snake2d.PathUtilOnline.Flooder;
+import snake2d.util.datatypes.COORDINATE;
+import snake2d.util.datatypes.DIR;
+import snake2d.util.map.MAP_BOOLEAN;
+import snake2d.util.misc.CLAMP;
+import snake2d.util.rnd.RND;
+import util.GUTIL;
+
+class GeneratorFish {
+
+
+
+	GeneratorFish(CapitolArea area, GeneratorUtil util) {
+
+		smoothDepth();
+		smooth();
+		makeFish();
+		
+		
+	}
+	
+	
+	private void smooth() {
+		
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			GUTIL.flooder().setValue2(c, 0);
+		}
+		
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			if (SETT.TERRAIN().WATER.SHALLOW.is(c)) {
+				smooth(c);
+			}
+		}
+		
+	}
+	
+	private void smooth(COORDINATE start) {
+		
+		if (GUTIL.flooder().getValue(start) != 0)
+			return;
+		
+		GUTIL.flooder().init(this);
+		GUTIL.flooder().pushSloppy(start, 0);
+		
+		int am = 0;
+		
+		while(GUTIL.flooder().hasMore()) {
+			PathTile t = GUTIL.flooder().pollSmallest();
+			if (!SETT.TERRAIN().WATER.is.is(t)) {
+				GUTIL.flooder().done();
+				return;
+			}
+			GUTIL.flooder().setValue2(t, 1);
+			if (SETT.TERRAIN().WATER.SHALLOW.is(t)) {
+				am++;
+				
+				for (DIR d : DIR.ORTHO) {
+					if (SETT.IN_BOUNDS(t, d)) {
+						GUTIL.flooder().pushSmaller(t, d, t.getValue()+1);
+					}
+				}
+				
+			}
+		}
+		
+		GUTIL.flooder().done();
+		
+		if (am > 100) {
+			return;
+		}
+		
+		GUTIL.flooder().init(this);
+		GUTIL.flooder().pushSloppy(start, 0);
+		
+		while(GUTIL.flooder().hasMore()) {
+			PathTile t = GUTIL.flooder().pollSmallest();
+			if (SETT.TERRAIN().WATER.SHALLOW.is(t) && SETT.TERRAIN().WATER.groundWaterSalt.is(t)) {
+				SETT.TERRAIN().WATER.DEEP.placeRaw(t.x(), t.y());
+				
+				for (DIR d : DIR.ORTHO) {
+					if (SETT.IN_BOUNDS(t, d)) {
+						GUTIL.flooder().pushSmaller(t, d, t.getValue()+1);
+					}
+				}
+				
+			}
+		}
+		
+		GUTIL.flooder().done();
+	}
+	
+	private void smoothDepth(){
+		
+		Flooder f = GUTIL.flooder();
+		
+		for (COORDINATE c : SETT.TILE_BOUNDS)
+			f.setValue2(c, 0);
+		for (int y = 0; y < SETT.THEIGHT; y++) {
+			for (int x = 0; x < SETT.TWIDTH; x++) {
+				smooth(x, y);
+			}
+		}
+	}
+	
+	private void smooth(int sx, int sy) {
+		if (!is.is(sx, sy))
+			return;
+		
+		Flooder f = GUTIL.flooder();
+		
+		if (f.getValue2(sx, sy) != 0)
+			return;
+		
+		f.init(this);
+		
+		f.pushSloppy(sx, sy, 0);
+		
+		double tiles = 0;
+		
+		double edgeValue = SETT.TAREA*2;
+		
+		while(f.hasMore()) {
+			
+			PathTile t = GUTIL.flooder().pollSmallest();
+			f.setValue2(t, 1);
+			if (t.getValue() >= edgeValue) {
+				break;
+			}
+			
+			tiles ++;
+			
+			for (DIR d : DIR.ORTHO) {
+				if (SETT.IN_BOUNDS(t, d)) {
+					f.pushSmaller(t, d, t.getValue() + 1 + (is.is(t, d) ? 0 : edgeValue));
+				}
+			}
+		}
+		
+		if (tiles < 50) {
+			f.done();
+			f.init(this);
+			f.pushSloppy(sx, sy, 0);
+			
+			while(f.hasMore()) {
+				
+				PathTile t = GUTIL.flooder().pollSmallest();
+				SETT.TERRAIN().WATER.SHALLOW.placeRaw(t.x(), t.y());
+				
+				for (DIR d : DIR.ORTHO) {
+					if (SETT.IN_BOUNDS(t, d) && is.is(t, d)) {
+						f.pushSmaller(t, d, t.getValue() + 1);
+					}
+				}
+			}
+			
+			
+			
+		}
+
+		while(f.hasMore()) {
+			
+			PathTile t = GUTIL.flooder().pollSmallest();
+			int am = 0;
+			if (is.is(t)) {
+				for (DIR d : DIR.ORTHO) {
+					if (SETT.TERRAIN().WATER.SHALLOW.is(t, d))
+						am++;
+				}
+				if (am >= 2)
+					SETT.TERRAIN().WATER.SHALLOW.placeRaw(t.x(), t.y());
+			}
+			
+			
+		}
+		
+		f.done();
+	}
+	
+	private void makeFish() {
+		Flooder f = GUTIL.flooder();
+		
+		SETT.TERRAIN().WATER.deepSeaFishSpot.clear();
+		SETT.TERRAIN().WATER.fishAmount.clear();
+		
+		for (COORDINATE c : SETT.TILE_BOUNDS)
+			f.setValue2(c, 0);
+		
+		for (int y = 0; y < SETT.THEIGHT; y++) {
+			for (int x = 0; x < SETT.TWIDTH; x++) {
+				make(x, y);
+			}
+		}
+	}
+	
+	private void make(int sx, int sy) {
+		
+		if (!is.is(sx, sy))
+			return;
+		
+		Flooder f = GUTIL.flooder();
+		
+		if (f.getValue2(sx, sy) != 0)
+			return;
+		
+		f.init(this);
+		
+		f.pushSloppy(sx, sy, 0);
+		
+		double tiles = 0;
+		
+		double edgeValue = SETT.TAREA*2;
+		
+		while(f.hasMore()) {
+			
+			PathTile t = GUTIL.flooder().pollSmallest();
+			f.setValue2(t, 1);
+			if (t.getValue() >= edgeValue) {
+				break;
+			}
+			
+			tiles += TERRAIN().WATER.groundWaterSalt.is(sx, sy) ? 1 : 0.5;
+			
+			for (DIR d : DIR.ORTHO) {
+				if (SETT.IN_BOUNDS(t, d)) {
+					f.pushSmaller(t, d, t.getValue() + 1 + (is.is(t, d) ? 0 : edgeValue));
+				}
+			}
+		}
+		
+		double am = tiles/200.0;
+		am = Math.min(am, f.pushed());
+		
+		double delta = f.pushed()/am;
+		double de = RND.rFloat()*delta;
+		
+		double amount = 2.0*SETT.TERRAIN().WATER.fishAmount.max()/delta;
+		
+		while(f.hasMore()) {
+			
+			PathTile t = GUTIL.flooder().pollSmallest();
+			f.setValue2(t, 1);
+			de -= 1;
+			{
+				int vv = (int) (amount);
+				if (RND.rFloat() < amount - vv)
+					vv ++;
+				vv = CLAMP.i(vv, 0, SETT.TERRAIN().WATER.fishAmount.max());
+				SETT.TERRAIN().WATER.fishAmount.set(t, vv);
+			}
+			
+			if (de <= 0) {
+				TERRAIN().WATER.deepSeaFishSpot.set(t, true);
+				de += RND.rFloat()*delta;
+			}
+			
+		}
+		
+		f.done();
+		
+	}
+	
+	private MAP_BOOLEAN is = new MAP_BOOLEAN() {
+		
+		@Override
+		public boolean is(int tx, int ty) {
+			return TERRAIN().WATER.DEEP.is(tx, ty) || TERRAIN().WATER.BRIDGE.is(tx, ty);
+		}
+		
+		@Override
+		public boolean is(int tile) {
+			// TODO Auto-generated method stub
+			return false;
+		}
+	};
+
+
+
+}
+=== GeneratorGround.java ===
+package settlement.tilemap.generator;
+
+import static settlement.main.SETT.GRID;
+import static settlement.main.SETT.TERRAIN;
+import static settlement.main.SETT.THEIGHT;
+import static settlement.main.SETT.TWIDTH;
+
+import init.type.CLIMATES;
+import settlement.main.CapitolArea;
+import settlement.main.SETT;
+import settlement.main.SettlementGrid;
+import settlement.tilemap.ground.GroundType;
+import snake2d.PathTile;
+import snake2d.util.datatypes.COORDINATE;
+import snake2d.util.datatypes.DIR;
+import snake2d.util.datatypes.Rec;
+import snake2d.util.misc.CLAMP;
+import snake2d.util.rnd.HeightMap;
+import snake2d.util.rnd.RND;
+import util.GUTIL;
+import world.WORLD;
+
+public class GeneratorGround {
+
+	GeneratorGround(CapitolArea area, GeneratorUtil util) {
+		
+		forest(area, util);
+		
+		final HeightMap h = new HeightMap(TWIDTH, THEIGHT, 128, 4);
+		
+		double v = 0;
+		int am = 0;
+		for (COORDINATE c : area.tiles()) {
+			v+= WORLD.GROUND().getter.get(c).moisture();
+			am++;
+		}
+		v /= am;
+		SETT.GROUND().baseMoisture.setD(v);
+		
+		v = 0.5; 
+		
+		GUTIL.flooder().init(this);
+		
+		GroundType worst = area.climate() == CLIMATES.HOT() ? SETT.GROUND().types.SAND : SETT.GROUND().types.INFERTILE;
+		
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			if (SETT.GROUND().types.NORMAL.is(c)) {
+				if (h.get(c) < v/2) {
+					worst.placeFixed(c.x(), c.y());
+				}else if (h.get(c) < v) {
+					SETT.GROUND().types.PASTURE.placeFixed(c.x(), c.y());
+				}
+			}
+			if (worst.is(c)) {
+				GUTIL.flooder().pushSmaller(c, 0);
+			}
+			
+		}
+		
+		while(GUTIL.flooder().hasMore()) {
+			PathTile t = GUTIL.flooder().pollSmallest();
+			double vv = (4.0 - t.getValue())/6.0;
+			if (vv < 0)
+				continue;
+			util.fer.increment(t, -vv);
+			for (DIR d : DIR.ALL) {
+				if (SETT.IN_BOUNDS(t, d)) {
+					GUTIL.flooder().pushSmaller(t, d, t.getValue()+d.tileDistance());
+				}
+			}
+		}
+		
+		GUTIL.flooder().done();
+		
+		for (COORDINATE c : new Rec(SETT.TILE_BOUNDS)) {
+			double vv = util.fer.get(c.x(), c.y());			
+			SETT.GROUND().MOISTURE_BASE.set(c, vv);
+			
+		}
+		
+		SETT.GROUND().init();
+
+	}
+
+	private void forest(CapitolArea area, GeneratorUtil util) {
+		double value = util.json.d("FOREST_AMOUNT", 0, 1);
+
+		final HeightMap ma = new HeightMap(SETT.TWIDTH, SETT.THEIGHT, 32, 4);
+		
+		if (area.isBattle) {
+			value *= 0.75;
+		}
+		
+		util.polly.checkInit();
+		
+		GUTIL.flooder().init(this);
+
+		for (int i = 0; i < GRID.tiles().size(); i++) {
+			
+			SettlementGrid.Tile ut = GRID.tile(i);
+			double wf = WORLD.FOREST().amount.get(area.ts().get(i));
+			int a = (int) Math.ceil(value * wf * 10);
+			while (a-- > 0) {
+				int sx = ut.coo(DIR.W).x() + RND.rInt(SettlementGrid.QUAD_SIZE);
+				int sy = ut.coo(DIR.N).y() + RND.rInt(SettlementGrid.QUAD_SIZE);
+				
+				int mm = (int) (5 + value*RND.rInt(10));
+				while (mm-- > 0) {
+					int x = sx + RND.rInt0(40);
+					x = CLAMP.i(x, 0, SETT.TWIDTH);
+					int y = sy + RND.rInt0(40);
+					y = CLAMP.i(y, 0, SETT.THEIGHT);
+					util.polly.checker.set(x, y, true);
+					GUTIL.flooder().pushSloppy(x, y, 0);
+				}
+				
+				
+				
+			}
+
+		}
+
+		while (GUTIL.flooder().hasMore()) {
+
+			PathTile t = GUTIL.flooder().pollSmallest();
+			if (!TERRAIN().NADA.is(t))
+				continue;
+
+			SETT.GROUND().types.FOREST.placeFixed(t.x(), t.y());
+
+			double v = t.getValue();
+			
+			if (util.polly.checker.is(t)) {
+				v = 0;
+			}
+			
+			if (v/40.0 + ma.get(t) > 1) {
+				continue;
+			}
+			
+
+
+			
+
+			for (DIR d : DIR.ALL) {
+				if (SETT.IN_BOUNDS(t, d))
+					GUTIL.flooder().pushSmaller(t, d, v + d.tileDistance());
+			}
+
+		}
+
+		GUTIL.flooder().done();
+	}
+	
+}
+=== GeneratorGrowth.java ===
+package settlement.tilemap.generator;
+
+import static settlement.main.SETT.THEIGHT;
+import static settlement.main.SETT.TWIDTH;
+
+import settlement.main.SETT;
+import settlement.tilemap.floor.TGrowth.Grower;
+import settlement.tilemap.ground.GroundType;
+import snake2d.PathTile;
+import snake2d.util.datatypes.COORDINATE;
+import snake2d.util.datatypes.DIR;
+import snake2d.util.misc.CLAMP;
+import snake2d.util.rnd.HeightMap;
+import util.GUTIL;
+
+class GeneratorGrowth {
+
+	private final GG[] map = new GG[128];
+
+	GeneratorGrowth() {
+		HeightMap ferMap = new HeightMap(TWIDTH, THEIGHT, 8, 2);
+
+		add(SETT.TILE_MAP().growth.bush, 0, 0.1);
+		add(SETT.TILE_MAP().growth.tree, 0.1, 0.25);
+		add(SETT.TILE_MAP().growth.bush, 0.25, 0.35);
+		fill(ferMap, SETT.GROUND().types.FOREST, 0.175, 1.0);
+		
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			double f = ferMap.get(c);
+			int i = (int) (f*(map.length-1));
+			GG g = map[i];
+			if (g != null) {
+				double a = (f - g.from)/(g.to-g.from);
+				g.g.set(c.x(), c.y(), a);
+			}
+			
+		}
+		
+		ferMap = new HeightMap(TWIDTH, THEIGHT, 32, 2);
+		fill(ferMap, SETT.GROUND().types.NORMAL, 1.0, 0.2);
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			
+			double f = ferMap.get(c);
+			
+			if (f > 0.65) {
+				double a = (f-0.65)/0.2;
+				a = CLAMP.d(a, 0, 1);
+				Grower g = SETT.TILE_MAP().growth.flower;
+				g.set(c.x(), c.y(), a);
+			}
+			
+			
+		}
+		
+		ferMap = new HeightMap(TWIDTH, THEIGHT, 16, 1);
+		fill(ferMap, SETT.GROUND().types.PASTURE, 1.0, 0.2);
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			
+			double f = ferMap.get(c);
+			
+			if (f > 0.7) {
+				double a = (f-0.7)/0.2;
+				a = CLAMP.d(a, 0, 1);
+				Grower g = SETT.TILE_MAP().growth.bush;
+				g.set(c.x(), c.y(), a);
+				
+			}else {
+				f = ferMap.get((c.x()+64)%SETT.TWIDTH, (c.y()+64)%SETT.THEIGHT);
+				if (f > 0.8) {
+					double a = (f-0.8)/0.15;
+					a = CLAMP.d(a, 0, 1);
+					Grower g = SETT.TILE_MAP().growth.mushroom;
+					g.set(c.x(), c.y(), a);
+				}
+			}
+			
+			
+		}
+		
+	}
+	
+	void add(Grower[] gs, Grower g, double amount) {
+		int am = (int) Math.ceil(gs.length*amount);
+		for (int i = 0; i < gs.length; i++) {
+			if (gs[i] == null) {
+				gs[i] = g;
+				am--;
+				if (am <= 0)
+					return;
+			}
+		}
+	}
+	
+	private void fill(HeightMap ferMap, GroundType type, double to, double strength) {
+		
+		GUTIL.flooder().init(this);
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			if (type.is(c)) {
+				GUTIL.flooder().pushSloppy(c, 0);
+			}
+		}
+		
+		while(GUTIL.flooder().hasMore()){
+			PathTile t = GUTIL.flooder().pollSmallest();
+			
+			double v = 1.0 - t.getValue() / 10.0;
+			if (v < 0)
+				break;
+			
+			double inc = to - ferMap.get(t);
+			inc *= strength*v;
+			ferMap.increment(t, inc);
+			
+			for (DIR d : DIR.ALL) {
+				if (SETT.IN_BOUNDS(t, d)) {
+					GUTIL.flooder().pushSloppy(t, d, t.getValue()+d.tileDistance());
+				}
+			}
+			
+		}
+		GUTIL.flooder().done();
+	}
+	
+	private void add(Grower g, double from, double to) {
+		GG gg = new GG(g, from, to);
+		int i = (int) (from*(map.length-1));
+		int t = (int) (to*(map.length-1));
+		for(; i < t; i++) {
+			map[i] = gg;
+		}
+	}
+
+
+	
+	
+	private static class GG{
+		
+		public final Grower g;
+		public final double from;
+		public final double to;
+		
+		GG(Grower g, double from, double to){
+			this.g = g;
+			this.from = from;
+			this.to = to;
+		}
+		
+	}
+
+}=== GeneratorLake.java ===
+package settlement.tilemap.generator;
+import static settlement.main.SETT.GRID;
+import static settlement.main.SETT.TERRAIN;
+import static settlement.main.SETT.THEIGHT;
+import static settlement.main.SETT.TWIDTH;
+
+import settlement.main.CapitolArea;
+import settlement.main.SETT;
+import settlement.main.SettlementGrid;
+import snake2d.util.datatypes.COORDINATE;
+import snake2d.util.datatypes.DIR;
+import snake2d.util.rnd.Polymap;
+import snake2d.util.rnd.RND;
+import util.GUTIL;
+import world.WORLD;
+
+class GeneratorLake {
+
+	private final int PS = 4;
+	private final Polymap polly;
+	private final double radius;
+	
+	
+	GeneratorLake(CapitolArea area, GeneratorUtil util) {
+		
+		radius = util.json.d("LAKE_SIZE", 0.1, 1.0)*200;
+		
+		polly = util.polly;
+		polly.checkInit();
+		
+		for (int i = 0; i < GRID.tiles().size(); i++) {
+			SettlementGrid.Tile t = GRID.tile(i);
+			//WorldWater.AreaTileWater w = area.water(i);
+			COORDINATE wt = area.ts().get(i);
+			
+			if (!WORLD.WATER().LAKE.is.is(wt))
+				continue;
+			for (DIR d : t.getDirs()) {
+				if (WORLD.WATER().LAKE.is.is(wt, d)) {
+					sink(t.cooInner(d));
+				}
+			}
+		}
+		
+		/**
+		 * refining the edges with smaller polly samples
+		 */
+		GUTIL.filler().init(this);
+		for (int y = 0; y < SETT.TWIDTH; y++) {
+			for (int x = 0; x < SETT.TWIDTH; x++) {
+				
+				if (util.polly.checker.is(x/PS, y/PS)) {
+					GUTIL.filler().fill(x, y);
+				}
+				
+				
+			}
+		}
+		
+		util.polly.checkInit();
+		while(GUTIL.filler().hasMore()){
+			
+			COORDINATE t = GUTIL.filler().poll();
+			util.polly.checker.set(t, true);
+			/**
+			 * Adding some scattered shite
+			 */
+			if (RND.oneIn(500)) {
+				int x = (int) (t.x() + (RND.rBoolean() ? RND.rExpo()*20 : -RND.rExpo()*20)) ;
+				int y =(int) (t.y() + (RND.rBoolean() ? RND.rExpo()*20 : -RND.rExpo()*20)) ;
+				util.polly.checker.set(x, y, true);
+			}
+			
+		}
+		GUTIL.filler().done();
+		
+		int islands = (int) (util.json.d("LAKE_ISLANDS", 0.0, 1.0)*100);
+
+
+		
+		if (islands != 0) {
+			
+			for (int i = RND.rInt(islands); i > 0; i--) {
+				int x = RND.rInt(TWIDTH);
+				int y = RND.rInt(THEIGHT);
+				util.polly.checker.set(x, y, false);
+				for (int l = RND.rInt(20); l > 0; l--) {
+					int x2 = x + RND.rInt0(30);
+					int y2 = y + RND.rInt0(30);
+					util.polly.checker.set(x2, y2, false);
+				}
+			}
+		}
+
+
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			if (polly.checker.is(c.x(), c.y())) {
+				if (util.height.get(c) < 0.8) {
+					TERRAIN().WATER.SHALLOW.placeRaw(c.x(), c.y());
+					//GROUND().fertilityGet(0.5).placeRaw(c.x(), c.y());
+				}
+			}
+		}
+		
+	}
+	
+
+	
+	public void sink(int cx, int cy) {
+		for (int y1 = (int) (-radius); y1 < radius; y1++) {
+			int ty = y1 + cy;
+			if (ty < 0 || ty >= SETT.TWIDTH)
+				continue;
+			for (int x1 = (int) (-radius); x1 < radius; x1++) {
+				int tx = cx + x1;
+				if (tx < 0 || tx >= SETT.TWIDTH)
+					continue;
+				double d = Math.sqrt(x1*x1 + y1*y1);
+				if (d < radius) {
+					
+					polly.checker.set(tx/PS, ty/PS, true);
+				}
+				
+				
+			}
+		}
+		
+	}
+
+	
+	public void sink(COORDINATE c) {
+		sink(c.x(), c.y());
+	}
+
+
+
+}
+
+=== GeneratorLakeExtra.java ===
+package settlement.tilemap.generator;
+import static settlement.main.SETT.TERRAIN;
+
+import settlement.main.CapitolArea;
+import settlement.main.SETT;
+import snake2d.PathTile;
+import snake2d.util.datatypes.COORDINATE;
+import snake2d.util.datatypes.DIR;
+import snake2d.util.rnd.Polymap;
+import snake2d.util.rnd.RND;
+import util.GUTIL;
+
+class GeneratorLakeExtra {
+
+	private final Polymap polly;
+	
+	
+	GeneratorLakeExtra(CapitolArea area, GeneratorUtil util) {
+
+		polly = util.polly;
+		polly.checkInit();
+
+
+		extraLake(area, util);
+		
+		
+		
+		
+	}
+	
+	private void extraLake(CapitolArea area, GeneratorUtil util) {
+		if (area.isBattle)
+			return;
+		int am = 0;
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			if (SETT.TERRAIN().WATER.is.is(c) && SETT.TERRAIN().WATER.groundWater.is(c.x(), c.y())) {
+				am++;
+			}
+		}
+		if (am > 100)
+			return;
+		
+		util.polly.checkInit();
+		
+		GUTIL.flooder().init(this);
+		
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			if (SETT.TILE_BOUNDS.isOnEdge(c.x(), c.y()) || TERRAIN().MOUNTAIN.is(c) || ((TERRAIN().WATER.is.is(c)))) {
+				GUTIL.flooder().pushSloppy(c, 0);
+				GUTIL.flooder().setValue2(c, 1);
+			}
+		}
+		
+		while(GUTIL.flooder().hasMore()) {
+			PathTile t = GUTIL.flooder().pollSmallest();
+			if (t.getValue() > 48)
+				break;
+			for (DIR d : DIR.ALL) {
+				if (SETT.IN_BOUNDS(t, d))
+					GUTIL.flooder().pushSmaller(t, d, t.getValue()+d.tileDistance());
+			}
+		}
+		
+		
+		
+		
+		
+		double b = 0;
+		int tx = SETT.TWIDTH/2;
+		int ty = SETT.THEIGHT/2;
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			if (!GUTIL.flooder().hasBeenPushed(c.x(), c.y())) {
+				double d = RND.rFloat();
+				if (d >= b) {
+					b = d;
+					tx = c.x();
+					ty = c.y();
+				}
+			}
+		}
+
+		GUTIL.flooder().done();
+		
+		int radius = 12;
+		for (int y1 = (int) (-radius); y1 < radius; y1++) {
+			int y = y1 + ty;
+			if (y < 0 || y >= SETT.TWIDTH)
+				continue;
+			for (int x1 = (int) (-radius); x1 < radius; x1++) {
+				int x = tx + x1;
+				if (x < 0 || x >= SETT.TWIDTH)
+					continue;
+				double d = Math.sqrt(x1*x1 + y1*y1);
+				if (d < radius) {
+					
+					polly.checker.set(x, y, true);
+				}
+				
+				
+			}
+		}
+		
+		
+		
+		
+		
+		GUTIL.flooder().init(this);
+		
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			if (polly.checker.is(c.x(), c.y())) {
+				if (util.height.get(c) < 0.8) {
+					TERRAIN().WATER.SHALLOW.placeRaw(c.x(), c.y());
+					//GROUND().fertilityGet(0.5).placeRaw(c.x(), c.y());
+					GUTIL.flooder().pushSloppy(c, 0);
+				}
+			}
+		}
+		
+		while(GUTIL.flooder().hasMore()) {
+			PathTile t = GUTIL.flooder().pollSmallest();
+			if (t.getValue() > 8)
+				break;
+			SETT.TERRAIN().WATER.groundWater.set(t, true);
+			for (DIR d : DIR.ALL) {
+				if (SETT.IN_BOUNDS(t, d))
+					GUTIL.flooder().pushSmaller(t, d, t.getValue()+d.tileDistance());
+			}
+		}
+		
+		GUTIL.flooder().done();
+	}
+	
+
+
+
+
+
+
+}
+
+=== GeneratorMinerals.java ===
+package settlement.tilemap.generator;
+
+import static settlement.main.SETT.IN_BOUNDS;
+import static settlement.main.SETT.MINERALS;
+import static settlement.main.SETT.TERRAIN;
+import static settlement.main.SETT.THEIGHT;
+import static settlement.main.SETT.TWIDTH;
+
+import java.util.Arrays;
+import java.util.Comparator;
+
+import game.faction.FACTIONS;
+import init.resources.Minable;
+import init.resources.RESOURCES;
+import init.type.TERRAIN;
+import init.type.TERRAINS;
+import settlement.main.CapitolArea;
+import settlement.main.SETT;
+import snake2d.PathTile;
+import snake2d.util.datatypes.COORDINATE;
+import snake2d.util.datatypes.DIR;
+import snake2d.util.map.MAP_BOOLEAN;
+import snake2d.util.misc.CLAMP;
+import snake2d.util.rnd.HeightMap;
+import snake2d.util.rnd.Polymap;
+import snake2d.util.rnd.RND;
+import util.GUTIL;
+import world.map.regions.Region;
+
+final class GeneratorMinerals {
+
+	private final HeightMap height2 = new HeightMap(TWIDTH, THEIGHT, 16, 4);
+	private final HeightMap height3 = new HeightMap(TWIDTH, THEIGHT, 16, 4);
+	
+	private final Polymap map = new Polymap(TWIDTH, THEIGHT);
+	private final Poly[] pps = new Poly[map.polys()];
+
+	GeneratorMinerals(CapitolArea area, GeneratorUtil util) {
+
+		log(pps.length);
+		
+		int valid = 0;
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			SETT.MINERALS().getter.set(c, null);
+			int id = map.getter.get(c);
+			if (pps[id] == null) {
+				pps[id] = new Poly();
+				valid ++;
+			}
+			
+			if (placable.is(c)) {
+				pps[id].x = c.x();
+				pps[id].y = c.y();
+			}
+			
+			if (SETT.TILE_BOUNDS.isOnEdge(c.x(), c.y()) && pps[id].valid) {
+				pps[id].valid = false;
+				valid--;
+			}
+			
+			for (Minable m : RESOURCES.minables().all()) {
+				pps[id].occ[m.index] += m.terrain(TERRAINS.sett.get(c));	
+			}
+		}
+		
+		if (area.isBattle)
+			return;
+		
+		Region reg = FACTIONS.player().capitolRegion();
+		
+		log(valid);
+		
+		for (Minable m : RESOURCES.minables().all()) {
+			
+			double am = 0;
+			
+			for (TERRAIN t : TERRAINS.ALL()) {
+				am += m.terrain(t)*reg.info.terrain(t);
+			}
+			
+			am = (int) (38 + 2000*am*m.occurence);
+			log(m.key() + " " + am);
+			
+			generate2(util, m, am, 1.0);
+			generate2(util, m, 1000, 0.0);
+			
+				
+		}
+		
+		
+		
+		for (Minable m : RESOURCES.minables().all()) {
+			log(m.resource.name + " " + SETT.MINERALS().totals.getD(m));
+		}
+		
+		blurEdges();
+	
+		
+	}
+	
+	private void generate2(GeneratorUtil util, Minable m, double size, double quality) {
+		
+		Arrays.sort(pps, new Comparator<Poly>() {
+
+			@Override
+			public int compare(Poly o1, Poly o2) {
+				if (o1 == null)
+					return o2 == null ? 0 : -1;
+				if (o2 == null)
+					return 1;
+				double v = o2.occ[m.index] - o1.occ[m.index];
+				if (v > 0)
+					return 1;
+				else if (v < 0)
+					return -1;
+				return 0;
+			}
+		});
+		double s = size;
+		for (Poly p : pps) {
+			if (p == null || !p.valid())
+				continue;
+			double rich = RND.rFloat1(0.1);
+			double ai = size;
+			ai/= rich;
+			if (size > 50) {
+				ai = size*(0.5+RND.rFloat()*0.5);
+			}
+			ai = CLAMP.d(ai, 0, s);
+
+			s-= mineralize(util, p.x, p.y, m, ai, quality);
+			if (s <= 0)
+				return;
+		}
+		
+		
+	}
+	
+	private void log(Object o) {
+		//LOG.ln(o);
+	}
+	
+	private final MAP_BOOLEAN placable = new MAP_BOOLEAN() {
+
+		@Override
+		public boolean is(int tile) {
+			return !MINERALS().getter.is(tile) && !TERRAIN().WATER.DEEP.is(tile);
+		}
+
+		@Override
+		public boolean is(int tx, int ty) {
+			return IN_BOUNDS(tx, ty) && is(tx+ty*TWIDTH);
+		}
+		
+	};
+	
+	private int mineralize(GeneratorUtil util, int x, int y, Minable t, double size, double quality) {
+		
+		if (!placable.is(x, y))
+			return 0;
+		
+		log("making " + t.resource.name + " " + " " + size + " " + quality + " (" + x + ":" +y + ")");
+ 
+		GUTIL.flooder().init(this);
+		
+		GUTIL.flooder().pushSloppy(x, y, 0);
+		GUTIL.flooder().setValue2(x, y, 0);
+		double nor = height3.get(x, y);
+		double oldSize = size;
+		double vv = 0;
+		
+		while(GUTIL.flooder().hasMore()) {
+			PathTile c = GUTIL.flooder().pollSmallest();
+			if (pps[map.get(c.x(), c.y())] == null)
+				continue;
+			pps[map.get(c.x(), c.y())].valid = false;
+			if (!placable.is(c)) {
+				continue;
+			}
+			vv = Math.max(vv, c.getValue());
+			double dh = 0.5 + height2.get(c)*0.75;
+			size -= 1;
+			if (size < 0)
+				break;
+			double dist = c.getValue2();
+			
+			MINERALS().getter.set(c, t);
+			MINERALS().amountD.set(c, dh);
+			MINERALS().value.set(c, quality);
+			
+			for (int di = 0; di < DIR.ALL.size(); di++) {
+				DIR dir = DIR.ALL.get(di);
+				if (IN_BOUNDS(c, dir)) {
+					if (pps[map.get(c.x()+dir.x(), c.y()+dir.y())] != null && (pps[map.get(c.x(), c.y())] == pps[map.get(c.x()+dir.x(), c.y()+dir.y())] || pps[map.get(c.x()+dir.x(), c.y()+dir.y())].valid())) {
+						double v = height3.get(c, dir);
+						v = Math.abs(v-nor);
+						double ddsist = dist + dir.tileDistance();
+						v += ddsist/64.0;
+						if (GUTIL.flooder().pushSmaller(c, dir, v) != null) {
+							GUTIL.flooder().setValue2(c, dir, ddsist);
+						}
+					}
+					
+					
+				}
+
+			}
+			
+			
+		}
+		
+		
+		
+		GUTIL.flooder().done();
+		
+		
+		return (int) (oldSize - size);
+	}
+	
+	private void blurEdges() {
+		double e = 4.0;
+		GUTIL.flooder().init(this);
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			if (SETT.MINERALS().amountInt.get(c)== 0)
+				GUTIL.flooder().pushSloppy(c, 0);
+		}
+		
+		while(GUTIL.flooder().hasMore()) {
+			PathTile c = GUTIL.flooder().pollSmallest();
+			if (c.getValue() > e)
+				break;
+			
+			if (SETT.MINERALS().amountInt.get(c) > 0) {
+				double am = (c.getValue())/(e);
+				SETT.MINERALS().amountD.set(c, SETT.MINERALS().amountD.get(c)*am);
+			}
+			for (int di = 0; di < DIR.ALL.size(); di++) {
+				DIR dir = DIR.ALL.get(di);
+				if (IN_BOUNDS(c, dir)) {
+					double v = c.getValue()+dir.tileDistance();
+					GUTIL.flooder().pushSmaller(c, dir, v);
+				}
+			}
+			
+			
+		}
+		
+		GUTIL.flooder().done();
+	}
+	
+	
+	private class Poly {
+		
+		int x = -1;
+		int y = -1;
+		double[] occ = new double[RESOURCES.minables().all().size()];
+		boolean valid = true;
+		
+		
+		private boolean valid() {
+			return valid && x != -1;
+		}
+		
+	}
+
+}
+=== GeneratorMountain.java ===
+package settlement.tilemap.generator;
+
+import static settlement.main.SETT.GRID;
+import static settlement.main.SETT.GROUND;
+import static settlement.main.SETT.IN_BOUNDS;
+import static settlement.main.SETT.TERRAIN;
+import static settlement.main.SETT.THEIGHT;
+import static settlement.main.SETT.TILE_MAP;
+import static settlement.main.SETT.TWIDTH;
+import static settlement.main.SettlementGrid.QUAD_HALF;
+import static settlement.main.SettlementGrid.QUAD_SIZE;
+import static settlement.main.SettlementGrid.TILES;
+
+import settlement.main.CapitolArea;
+import settlement.main.SETT;
+import settlement.main.SettlementGrid;
+import settlement.tilemap.TileMap;
+import snake2d.PathTile;
+import snake2d.util.datatypes.COORDINATE;
+import snake2d.util.datatypes.DIR;
+import snake2d.util.rnd.HeightMap;
+import snake2d.util.rnd.Polymap;
+import snake2d.util.rnd.RND;
+import util.GUTIL;
+import world.WORLD;
+import world.map.terrain.WorldMountain;
+
+class GeneratorMountain {
+
+	private final double radius;
+	private int PS = 8;
+	private final TileMap m = TILE_MAP();
+
+	private final HeightMap height = new HeightMap(TWIDTH, THEIGHT, 16, 1);
+
+	GeneratorMountain(CapitolArea area, GeneratorUtil util) {
+
+		
+
+		radius = util.json.d("MOUNTAIN_SIZE", 0.1, 1.0)*100;
+		WorldMountain.AreaTileMountain wt = WORLD.MOUNTAIN().area;
+		
+		/**
+		 * Big outlines, using the pollymap
+		 */
+		util.polly.checkInit();
+		int i = 0;
+		for (SettlementGrid.Tile t : GRID.tiles()) {
+			COORDINATE c = area.ts().get(i++);
+			for (DIR d : t.getDirs()) {
+				if (wt.is(c.x(), c.y(), d))
+					mountenize(t.coo(d).x(), t.coo(d).y(), util);
+			}
+
+		}
+		
+		/**
+		 * refining the edges with smaller polly samples
+		 */
+		GUTIL.filler().init(this);
+		for (int y = 0; y < SETT.TWIDTH; y++) {
+			for (int x = 0; x < SETT.TWIDTH; x++) {
+				
+				if (util.polly.checker.is(x/PS, y/PS)) {
+					GUTIL.filler().fill(x, y);
+				}
+				
+				
+			}
+		}
+		
+
+		
+		util.polly.checkInit();
+		while(GUTIL.filler().hasMore()){
+			
+			COORDINATE t = GUTIL.filler().poll();
+			util.polly.checker.set(t, true);
+			
+		}
+		GUTIL.filler().done();
+		
+
+		/**
+		 * Adding mounatin on edge of map
+		 */
+		for (int qy = 0; qy < TILES; qy++) {
+			
+
+			COORDINATE c = area.ts().get(qy*TILES);
+			
+			int startY,endY;
+			
+			startY = wt.borders(c.x(), c.y(), DIR.NW) ? 0 : QUAD_HALF;
+			endY = wt.borders(c.x(), c.y(), DIR.SW) ? QUAD_SIZE : QUAD_HALF;
+			startY+= QUAD_SIZE*qy;
+			endY += QUAD_SIZE*qy;
+			
+			for (int y = startY; y < endY; y++) {
+				util.polly.checker.set(0, y/PS, true);
+			}
+			
+			c = area.ts().get(qy*TILES+TILES-1);
+			
+			startY = wt.borders(c.x(), c.y(), DIR.NE) ? 0 : QUAD_HALF;
+			endY = wt.borders(c.x(), c.y(), DIR.SE) ? QUAD_SIZE : QUAD_HALF;
+
+			startY+= QUAD_SIZE*qy;
+			endY += QUAD_SIZE*qy;
+			
+			for (int y = startY; y < endY; y++) {
+				util.polly.checker.set(SETT.TWIDTH-1, y, true);
+			}
+		}
+		
+		for (int qx = 0; qx < TILES; qx++) {
+			
+			
+			COORDINATE c;
+			int startX,endX;
+			
+			
+			c = area.ts().get(qx);
+			
+			startX = wt.borders(c.x(), c.y(), DIR.NW) ? 0 :QUAD_HALF;
+			endX = wt.borders(c.x(), c.y(), DIR.NE) ? QUAD_SIZE : QUAD_HALF;
+
+			startX+= QUAD_SIZE*qx;
+			endX += QUAD_SIZE*qx;
+			
+			for (int x = startX; x < endX; x++) {
+				util.polly.checker.set(x, 0, true);
+			}
+			
+			c = area.ts().get(TILES*(TILES-1)+qx);
+			startX = wt.borders(c.x(), c.y(), DIR.SW) ? 0 : QUAD_HALF;
+			endX = wt.borders(c.x(), c.y(), DIR.SE) ? QUAD_SIZE : QUAD_HALF;
+
+			startX+= QUAD_SIZE*qx;
+			endX += QUAD_SIZE*qx;
+			
+			for (int x = startX; x < endX; x++) {
+				util.polly.checker.set(x, SETT.TWIDTH-1, true);
+			}
+		}
+		
+		/**
+		 * Clearing path for water and arrivals
+		 */
+		i = 0;
+		for (SettlementGrid.Tile t : GRID.tiles()) {
+			if (area.arrivalTile() == i) {
+				clear(DIR.N, t.coo(DIR.C).x(), t.coo(DIR.C).y(), util.polly);
+				clear(DIR.S, t.coo(DIR.C).x(), t.coo(DIR.C).y(), util.polly);
+				clear(DIR.E, t.coo(DIR.C).x(), t.coo(DIR.C).y(), util.polly);
+				clear(DIR.W, t.coo(DIR.C).x(), t.coo(DIR.C).y(), util.polly);
+			}
+			
+			COORDINATE c = area.ts().get(i++);
+			if (WORLD.WATER().has.is(c)) {
+				for (DIR d : t.getDirs()) {
+					if (WORLD.WATER().has.is(c, d)) {
+						clear(d.perpendicular(), t.coo(d).x(), t.coo(d).y(), util.polly);
+					}
+				}
+			}
+		}
+		
+		
+		GUTIL.flooder().init(this);
+		
+		for (int y = 0; y < SETT.TWIDTH; y++) {
+			for (int x = 0; x < SETT.TWIDTH; x++) {
+				
+				if (util.polly.checker.is(x, y)) {
+					m.topology.MOUNTAIN.placeRaw(x, y);
+					
+					GUTIL.flooder().pushSloppy(x, y, 0);
+					double v2 = 0;
+					if (RND.oneIn(5)) {
+						v2 = RND.rFloat(30);
+						
+					}
+					GUTIL.flooder().setValue2(x, y, v2);
+				}
+				
+				
+			}
+		}
+		
+		while(GUTIL.flooder().hasMore()) {
+			
+			PathTile t = GUTIL.flooder().pollSmallest();
+			if (t.getValue() >= t.getValue2())
+				continue;
+
+			for (DIR d : DIR.ORTHO) {
+				
+				int x = t.x() + d.x();
+				int y = t.y() + d.y();
+				if (IN_BOUNDS(x, y)) {
+					if (GUTIL.flooder().hasBeenPushed(x, y))
+						continue;
+					
+					double v = t.getValue()+d.tileDistance();
+					double dd = v/t.getValue2();
+					
+					
+					if (dd < 0.3) {
+						m.topology.MOUNTAIN.placeRaw(x, y);
+						
+					}
+					
+					if (GUTIL.flooder().pushSloppy(x, y, v) != null) {
+						GUTIL.flooder().setValue2(x, y, t.getValue2());
+					}
+					
+				}
+				
+			}
+			
+		}
+		
+		GUTIL.flooder().done();
+		
+		fertilize(util);
+		makeHeight(util);
+		
+		
+		for (int y = 0; y < SETT.TWIDTH; y++) {
+			for (int x = 0; x < SETT.TWIDTH; x++) {
+				if (m.topology.MOUNTAIN.is(x, y)) {
+					//util.fer.set(x, y, GeneratorFertilityFin.T_ROCK);
+					if (isSolo(x, y)) {
+						m.topology.ROCK.placeAmount(x, y, 0.5 + RND.rFloat()*0.5);
+					}else {
+						GROUND().types.ROCK.placeFixed(x, y);
+						util.height.increment(x, y, 1.0);
+					}
+				
+				}else {
+					
+					double h = util.height.get(x, y)*(0.3+0.7*height.get(x, y));
+					h = Math.pow(h, 1.2);
+					h += RND.rFloat0(0.05);
+					if (h > 0.50) {
+						h -= 0.50;
+						h /= 0.50;
+						h = Math.pow(h, 0.8);
+						h *= 1.0 + RND.rSign()*RND.rExpo();
+						//h = Math.pow(h, 1.5);
+						//h *= h*h;
+						double a = h;
+						m.topology.ROCK.placeAmount(x, y, a);
+						util.fer.set(x, y, util.fer.get(x, y)*(0.25+0.75*(1.0-a)));
+						//util.fer.increment(x, y, -0.5*a);
+					}else if(RND.oneIn(250)) {
+						double a = RND.rFloatP(3);
+						m.topology.ROCK.placeAmount(x, y, a);
+						util.fer.target(x, y, 0.5, a);
+					}
+				}
+			}
+		}
+		
+		GUTIL.flooder().init(this);
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			if (!SETT.TERRAIN().MOUNTAIN.is(c)) {
+				GUTIL.flooder().pushSloppy(c, 0);
+			}
+		}
+		
+		while(GUTIL.flooder().hasMore()) {
+			PathTile t = GUTIL.flooder().pollSmallest();
+			
+			if (SETT.TERRAIN().MOUNTAIN.is(t)) {
+				SETT.TERRAIN().MOUNTAIN.strengthSet(t.x(), t.y(), (1+t.getValue())/64.0);
+			}
+			
+			for (DIR d : DIR.ORTHO) {
+				if (SETT.IN_BOUNDS(t, d))
+					GUTIL.flooder().pushSmaller(t, d, t.getValue()+d.tileDistance());
+			}
+			
+		}
+		GUTIL.flooder().done();
+		
+	}
+	
+	private void fertilize(GeneratorUtil util) {
+		
+		GUTIL.flooder().init(this);
+		
+		HeightMap hh = new HeightMap(TWIDTH, THEIGHT, 32, 8);
+		
+		for (int y = 0; y < SETT.TWIDTH; y++) {
+			for (int x = 0; x < SETT.TWIDTH; x++) {
+				if (m.topology.MOUNTAIN.is(x, y)) {
+					util.fer.set(x, y, hh.get(x, y));
+					for (DIR d : DIR.ORTHO)
+						if (!m.topology.MOUNTAIN.is(x, y, d)) {
+							GUTIL.flooder().pushSloppy(x, y, 0);
+							break;
+						}
+				}
+					
+			}
+		}
+		{
+			double ma = 5;
+			
+			while(GUTIL.flooder().hasMore()) {
+				PathTile t = GUTIL.flooder().pollSmallest();
+				if (t.getValue() >= ma)
+					continue;
+				double v = t.getValue()/ma;
+				util.fer.set(t.x(), t.y(), GeneratorFertilityFin.T_ROCK*(1.0-v) + util.fer.get(t.x(), t.y())*v);
+				for (DIR d : DIR.ALL) {
+					int dx = t.x()+d.x();
+					int dy = t.y()+d.y();
+					if (SETT.IN_BOUNDS(dx, dy))
+						GUTIL.flooder().pushSmaller(dx, dy, t.getValue()+d.tileDistance());
+					
+				}
+				
+			}
+		}
+		
+		GUTIL.flooder().done();
+		
+		{
+			double am = 8;
+			int dx = -1;
+			int dy = -1;
+			
+			double d = 0.1;
+			
+			for (int y = 0; y < SETT.TWIDTH; y++) {
+				for (int x = 0; x < SETT.TWIDTH; x++) {
+					if (m.topology.MOUNTAIN.is(x, y)) {
+						for (int i = 0; i < am; i++) {
+							int tx = x + i*dx;
+							int ty = y + i*dy;
+							if (!SETT.IN_BOUNDS(tx, ty))
+								break;
+							if (!m.topology.MOUNTAIN.is(tx, ty)) {
+								double dd = d*(1.0 - i/am);
+								util.fer.increment(tx, ty, dd);
+							}
+							
+							
+						}
+					}
+						
+				}
+			}
+			
+		}
+	}
+	
+	private void makeHeight(GeneratorUtil util) {
+		
+		GUTIL.flooder().init(this);
+		
+		for (int y = 0; y < SETT.TWIDTH; y++) {
+			for (int x = 0; x < SETT.TWIDTH; x++) {
+				
+				if (m.topology.MOUNTAIN.is(x, y)) {
+					GUTIL.flooder().pushSloppy(x, y, 0);
+					util.height.set(x, y, 1.0);
+					double v2 = 0;
+					if (RND.oneIn(5)) {
+						v2 = RND.rFloat(30);
+						
+					}
+					GUTIL.flooder().setValue2(x, y, v2);
+				}
+				
+				
+			}
+		}
+		
+		while(GUTIL.flooder().hasMore()) {
+			
+			PathTile t = GUTIL.flooder().pollSmallest();
+			if (t.getValue() >= t.getValue2())
+				continue;
+
+			for (DIR d : DIR.ORTHO) {
+				
+				int x = t.x() + d.x();
+				int y = t.y() + d.y();
+				if (IN_BOUNDS(x, y)) {
+					if (GUTIL.flooder().hasBeenPushed(x, y))
+						continue;
+					
+					double v = t.getValue()+d.tileDistance();
+					double dd = v/t.getValue2();
+					
+
+					if (t.getValue2() > 20) {
+						double h = util.height.get(x, y);
+						h = h*dd + (1-dd);
+						h*= RND.rFloat1(0.3);
+						util.height.set(x, y, h);
+					}
+					
+					
+					
+					
+					if (GUTIL.flooder().pushSloppy(x, y, v) != null) {
+						GUTIL.flooder().setValue2(x, y, t.getValue2());
+					}
+					
+				}
+				
+			}
+			
+		}
+		
+		GUTIL.flooder().done();
+	}
+
+	private boolean isSolo(int tx, int ty) {
+		for (int i = 0; i < DIR.NORTHO.size(); i++) {
+			DIR d = DIR.NORTHO.get(i);
+			if (is(tx, ty,d) && is(tx, ty,d.next(1)) && is(tx, ty,d.next(-1)))
+				return false;
+		}
+		return true;
+	}
+	
+	private boolean is(int tx, int ty, DIR d) {
+		if (!IN_BOUNDS(tx, ty, d))
+			return true;
+		return TERRAIN().MOUNTAIN.is(tx,ty,d);
+	}
+	
+	private void clear(DIR d, int startX, int startY, Polymap p) {
+		for (int i = 0; i < QUAD_HALF; i++) {
+			p.checker.set(startX, startY, false);
+			if (IN_BOUNDS(startX-1, startY))
+				p.checker.set(startX, startY, false);
+			if (IN_BOUNDS(startX-1, startY-1))
+				p.checker.set(startX, startY, false);
+			if (IN_BOUNDS(startX, startY-1))
+				p.checker.set(startX, startY, false);
+			p.checker.set(startX, startY, false);
+			startX += d.x();
+			startY += d.y();
+		}
+	}
+	
+	private void mountenize(int tx, int ty, GeneratorUtil util) {
+		
+		double radius = this.radius*RND.rFloat1(0.10);
+		final double radius2 = radius*radius;
+		tx += RND.rInt0(20);
+		ty += RND.rInt0(20);
+
+		for (int y = (int) -radius; y < radius; y++) {
+			for (int x = (int) -radius; x < radius; x++) {
+				int dx = tx + x;
+				int dy = ty + y;
+				if (!IN_BOUNDS(dx, dy))
+					continue;
+				double r = x*x+y*y;
+				if (r > radius2)
+					continue;
+				util.polly.checker.set(dx/PS, dy/PS, true);
+			}
+		}
+
+	}
+	
+
+
+}
+=== GeneratorOcean.java ===
+package settlement.tilemap.generator;
+
+import static settlement.main.SETT.GRID;
+import static settlement.main.SETT.IN_BOUNDS;
+import static settlement.main.SETT.TERRAIN;
+import static settlement.main.SettlementGrid.QUAD_SIZE;
+
+import settlement.main.CapitolArea;
+import settlement.main.SETT;
+import settlement.main.SettlementGrid;
+import settlement.tilemap.generator.GeneratorUtil.FertilityTmp;
+import snake2d.PathTile;
+import snake2d.PathUtilOnline.Flooder;
+import snake2d.util.datatypes.COORDINATE;
+import snake2d.util.datatypes.DIR;
+import snake2d.util.rnd.HeightMap;
+import snake2d.util.rnd.RND;
+import util.GUTIL;
+import world.WORLD;
+
+class GeneratorOcean {
+
+	private final HeightMap height;
+	private final FertilityTmp fer;
+	private final double table;
+
+	private final int MARGIN = (int) (QUAD_SIZE / 2.2);
+
+	private final double MAX_VALUE = MARGIN;
+	private final double ferValue = -3;
+
+	GeneratorOcean(CapitolArea area, GeneratorUtil util) {
+		table = area.getWatertabe();
+		TERRAIN().WATER.groundWaterSalt.clear();
+		this.fer = util.fer;
+		this.height = util.height;
+
+		GUTIL.flooder().init(this);
+
+		for (int i = 0; i < GRID.tiles().size(); i++) {
+			COORDINATE c = area.ts().get(i);
+			SettlementGrid.Tile ut = GRID.tile(i);
+			if (WORLD.WATER().OCEAN.is.is(c)) {
+				add(ut.coo(DIR.C).x(), ut.coo(DIR.C).y());
+				for (DIR d : DIR.ORTHO) {
+					if (WORLD.WATER().OCEAN.is.is(c, d)) {
+						add(ut.coo(d).x(), ut.coo(d).y());
+					}
+				}
+			}
+		}
+
+		boolean has = GUTIL.flooder().hasMore();
+		
+		generateWater(MAX_VALUE);
+
+		GUTIL.flooder().done();
+
+		if (has)
+			smooth();
+		
+	}
+
+	private void smooth() {
+		
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			GUTIL.flooder().setValue2(c, 0);
+		}
+		
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			if (SETT.TERRAIN().WATER.SHALLOW.is(c) && SETT.TERRAIN().WATER.groundWaterSalt.is(c)) {
+				smooth(c);
+			}
+		}
+		
+	}
+	
+	private void smooth(COORDINATE start) {
+		
+		if (GUTIL.flooder().getValue(start) != 0)
+			return;
+		
+		GUTIL.flooder().init(this);
+		GUTIL.flooder().pushSloppy(start, 0);
+		
+		int am = 0;
+		
+		while(GUTIL.flooder().hasMore()) {
+			PathTile t = GUTIL.flooder().pollSmallest();
+			if (!SETT.TERRAIN().WATER.is.is(t)) {
+				GUTIL.flooder().done();
+				return;
+			}
+			GUTIL.flooder().setValue2(t, 1);
+			if (SETT.TERRAIN().WATER.SHALLOW.is(t) && SETT.TERRAIN().WATER.groundWaterSalt.is(t)) {
+				am++;
+				
+				for (DIR d : DIR.ORTHO) {
+					if (SETT.IN_BOUNDS(t, d)) {
+						GUTIL.flooder().pushSmaller(t, d, t.getValue()+1);
+					}
+				}
+				
+			}
+		}
+		GUTIL.flooder().done();
+		
+		if (am > 100) {
+			return;
+		}
+		
+		GUTIL.flooder().init(this);
+		GUTIL.flooder().pushSloppy(start, 0);
+		
+		while(GUTIL.flooder().hasMore()) {
+			PathTile t = GUTIL.flooder().pollSmallest();
+			if (SETT.TERRAIN().WATER.SHALLOW.is(t) && SETT.TERRAIN().WATER.groundWaterSalt.is(t)) {
+				SETT.TERRAIN().WATER.DEEP.placeRaw(t.x(), t.y());
+				
+				for (DIR d : DIR.ORTHO) {
+					if (SETT.IN_BOUNDS(t, d)) {
+						GUTIL.flooder().pushSmaller(t, d, t.getValue()+1);
+					}
+				}
+				
+			}
+		}
+		
+		GUTIL.flooder().done();
+	}
+	
+	private void place(int x, int y) {
+		TERRAIN().WATER.DEEP.placeRaw(x, y);
+		TERRAIN().WATER.groundWaterSalt.set(x, y, true);
+		fer.increment(x, y, ferValue);
+		// height.set(x, y, 0);
+	}
+
+	private void add(int x, int y) {
+		PathTile t = GUTIL.flooder().pushSloppy(x, y, 0);
+		if (t != null)
+			t.setValue2(0);
+
+	}
+
+	private void generateWater(double max) {
+
+		Flooder f = GUTIL.flooder();
+
+		while (f.hasMore()) {
+
+			PathTile t = f.pollSmallest();
+			if (t.getValue() >= max) {
+				break;
+			}
+			if (t.getValue() > 4.5 * max / 5) {
+				TERRAIN().WATER.SHALLOW.placeRaw(t.x(), t.y());
+				TERRAIN().WATER.groundWaterSalt.set(t, true);
+				fer.increment(t.x(), t.y(), ferValue);
+			} else {
+				place(t.x(), t.y());
+			}
+
+			for (int i = 0; i < DIR.ALL.size(); i++) {
+				int x = t.x() + DIR.ALL.get(i).x();
+				int y = t.y() + DIR.ALL.get(i).y();
+
+				if (IN_BOUNDS(x, y)) {
+					double d = DIR.ALL.get(i).tileDistance();
+					double radius = t.getValue2() + d;
+					float h = (float) height.get(x, y);
+					double value = 0.8 * radius;
+					value += max * h * h * h;
+					if (value > max)
+						value = max;
+					if (h < table)
+						value = 0;
+					PathTile t2 = GUTIL.flooder().pushSloppy(x, y, (float) value);
+					if (t2 != null)
+						t2.setValue2((float) radius);
+				}
+
+			}
+		}
+
+		double delta = 15.0;
+		max += delta;
+
+		while (f.hasMore()) {
+
+			PathTile t = f.pollSmallest();
+			double v = t.getValue();
+			if (v >= max) {
+				break;
+			}
+			double dd = 1.0 - (v - max + delta) / delta;
+			if (dd < 0)
+				dd = 0;
+			if (dd > 1)
+				dd = 1;
+			double fe = dd * ferValue * (0.7 + 0.3 * RND.rFloat());
+
+			{
+				double r = max - t.getValue2();
+				if (r < 8)
+					TERRAIN().WATER.groundWaterSalt.set(t, true);
+			}
+
+			// else if(fe > -0.4)
+			//
+			fer.increment(t.x(), t.y(), fe);
+			if (fer.get(t.x(), t.y()) < 0.1)
+				SETT.GROUND().types.SAND.placeFixed(t.x(), t.y());
+			
+			if (RND.oneIn(100-95*dd) && SETT.TERRAIN().NADA.is(t)) {
+				SETT.TERRAIN().DECOR_BEACH.placeRaw(t.x(), t.y());
+			}
+			// if (fer.get(t.x(), t.y()) >)
+			// TERRAIN().WATER.placeRaw(t.x(), t.y());
+
+			
+			
+			for (int i = 0; i < DIR.ALL.size(); i++) {
+				int x = t.x() + DIR.ALL.get(i).x();
+				int y = t.y() + DIR.ALL.get(i).y();
+
+				if (IN_BOUNDS(x, y)) {
+					double d = DIR.ALL.get(i).tileDistance();
+					double radius = t.getValue2() + d;
+					float h = (float) height.get(x, y);
+					double value = 0.8 * radius;
+					value += max * h * h * h;
+					if (value > max)
+						value = max;
+					PathTile t2 = GUTIL.flooder().pushSloppy(x, y, (float) value);
+					if (t2 != null)
+						t2.setValue2((float) radius);
+				}
+
+			}
+		}
+
+	}
+
+}
+=== GeneratorRiver.java ===
+package settlement.tilemap.generator;
+
+import static settlement.main.SETT.GRID;
+import static settlement.main.SETT.IN_BOUNDS;
+import static settlement.main.SETT.TERRAIN;
+import static settlement.main.SETT.THEIGHT;
+import static settlement.main.SETT.TILE_MAP;
+import static settlement.main.SETT.TWIDTH;
+import static settlement.main.SettlementGrid.QUAD_SIZE;
+
+import settlement.main.CapitolArea;
+import settlement.main.SETT;
+import settlement.main.SettlementGrid;
+import settlement.tilemap.TileMap;
+import snake2d.LOG;
+import snake2d.PathGame;
+import snake2d.PathTile;
+import snake2d.util.datatypes.COORDINATE;
+import snake2d.util.datatypes.Coo;
+import snake2d.util.datatypes.DIR;
+import snake2d.util.datatypes.RECTANGLE;
+import snake2d.util.misc.CLAMP;
+import snake2d.util.rnd.HeightMap;
+import snake2d.util.rnd.Polymap;
+import snake2d.util.sets.LinkedList;
+import util.GUTIL;
+import world.WORLD;
+
+class GeneratorRiver {
+
+	private final HeightMap height;
+	private final TileMap m;
+	private final int width;
+	private final GeneratorUtil util;
+	private final Polymap polly;
+	
+	private final PathGame.PathFancy p = new PathGame.PathFancy(5000);
+
+	GeneratorRiver(CapitolArea area, GeneratorUtil util) {
+
+		util.checker.init();
+		
+		this.util = util;
+		polly = util.polly;
+		height = util.height;
+		this.m = TILE_MAP();
+		width = util.json.i("RIVER_WIDTH", 1, 15);
+		for (int i = 0; i < GRID.tiles().size(); i++) {
+			SettlementGrid.Tile ut = GRID.tile(i);
+			build(area.ts().get(i), ut);
+		}
+		
+		GUTIL.flooder().init(this);
+		
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			if (util.checker.is(c)) {
+				GUTIL.flooder().pushSloppy(c, 0);
+				double h = 1+util.fer.get(c);
+				if (h < 0) {
+					h = 0;
+				}
+					
+				h = Math.sqrt(h/4.0);
+				GUTIL.flooder().setValue2(c, h*20);
+				//util.fer.set(c, 0);
+				
+			}
+		}
+		
+		while (GUTIL.flooder().hasMore()) {
+			PathTile t = GUTIL.flooder().pollSmallest();
+			TERRAIN().WATER.SHALLOW.placeRaw(t.x(), t.y());
+			
+			
+			double v = t.getValue();
+			
+
+			if (v >= t.getValue2()) {
+				continue;
+			}
+			
+			double h = 1*(1.0-Math.pow(v/t.getValue2(), 0.25));
+			
+			util.height.increment(t, h);
+
+			for (int i = 0; i < DIR.ALL.size(); i++) {
+				
+				
+				DIR d = DIR.ALL.get(i);
+				int x = d.x() + t.x();
+				int y = d.y() + t.y();
+				
+				if (!IN_BOUNDS(x, y))
+					continue;
+				
+				v = d.tileDistance();
+				v *= 1+CLAMP.d(Math.pow(height.get(x, y), 4), 0, 1)*1.5;
+				v += t.getValue();
+
+				if (v >= t.getValue2())
+					continue;
+				if (GUTIL.flooder().pushSmaller(x, y, (float) v) != null) {
+					GUTIL.flooder().setValue2(x, y, t.getValue2());
+				}
+
+			}
+		}
+		
+		GUTIL.flooder().done();
+
+		
+	}
+
+	private void build(COORDINATE wtt, SettlementGrid.Tile ut) {
+		
+		
+		if (!WORLD.WATER().isRivery.is(wtt))
+			return;
+
+		for (int i = 0; i < DIR.ORTHO.size(); i++) {
+			DIR dStart = DIR.ORTHO.get(i);
+			
+			if (connected(wtt, dStart)) {
+				
+				int startX = ut.coo(dStart).x();
+				int startY = ut.coo(dStart).y();
+
+				boolean delta = WORLD.WATER().isDELTA.is(wtt);
+				boolean connected = false;
+				for (int j = 0; j < i; j++) {
+					DIR dEnd = DIR.ORTHO.get(j);
+					if (connected(wtt, dEnd)) {
+						connected = true;
+					}
+				}
+				for (int j = i + 1; j < DIR.ORTHO.size(); j++) {
+					DIR dEnd = DIR.ORTHO.get(j);
+					if (connected(wtt, dEnd)) {
+						connected = true;
+						int endX = ut.coo(dEnd).x();
+						int endY = ut.coo(dEnd).y();
+						boolean sDelta = WORLD.WATER().isDELTA.is(wtt, dStart);
+						boolean eDelta = WORLD.WATER().isDELTA.is(wtt, dEnd);
+						int sx = startX;
+						int sy = startY;
+							
+						if (sDelta) {
+							sx += dStart.x()*SettlementGrid.QUAD_HALF;
+							sy += dStart.y()*SettlementGrid.QUAD_HALF;
+						}
+						
+						if (eDelta) {
+							endX += dEnd.x()*SettlementGrid.QUAD_HALF;
+							endY += dEnd.y()*SettlementGrid.QUAD_HALF;
+						}
+						
+						pave(positions(sx, sy, dStart, sDelta), positions(endX, endY, dEnd, eDelta), ut.bounds, sDelta ? 2.0 : 1.0, eDelta ? 2.0 : 1.0);
+					}
+				}
+				if (!connected) {
+					LinkedList<Coo> end = new LinkedList<>();
+					end.add(new Coo(ut.coo(DIR.C).x(), ut.coo(DIR.C).y()));
+					pave(
+							positions(startX, startY, dStart, delta & !WORLD.WATER().RIVER.is(wtt, dStart)), 
+							end, 
+							ut.bounds, 1.0, 0);
+				}
+			}
+
+		}
+
+	}
+
+	private boolean connected(COORDINATE wtt, DIR dStart) {
+		if (WORLD.WATER().isRivery.is(wtt, dStart))
+			return true;
+		if (WORLD.WATER().isDELTA.is(wtt) && WORLD.WATER().isBig.is(wtt, dStart))
+			return true;
+		return false;
+	}
+	
+	private LinkedList<Coo> positions(int x, int y, DIR d, boolean delta){
+
+		
+		if (x < 0) {
+			x = 0;
+		}
+		if (x >= TWIDTH) {
+			x = TWIDTH-1;
+		}
+		if (y < 0) {
+			y = 0;
+		}
+		if (y >= THEIGHT) {
+			y = THEIGHT-1;
+		}
+		
+		int start = delta ? 16 : 0;
+		int width = this.width;
+		if (delta)
+			width*=1.5;
+		
+		final LinkedList<Coo> res = new LinkedList<>();
+		if (d.x() != 0) {
+			for (int i = start; i < QUAD_SIZE*2 && res.size() < width; i++ ) {
+				if (IN_BOUNDS(x, y+i) && polly.isEdge(x, y+i)) {
+					res.add(new Coo(x, y+i));
+				}
+				if (IN_BOUNDS(x, y-i) && polly.isEdge(x, y-i)) {
+					res.add(new Coo(x, y-i));
+				}
+			}
+		}else {
+			for (int i = start; i < QUAD_SIZE*2 && res.size() < width; i++ ) {
+				if (IN_BOUNDS(x+i, y) && polly.isEdge(x+i, y)) {
+					res.add(new Coo(x+i, y));
+				}
+				if (IN_BOUNDS(x-i, y) && polly.isEdge(x-i, y)) {
+					res.add(new Coo(x-i, y));
+				}
+			}
+		}
+		return res;
+		
+		
+	}
+	
+	private void pave(LinkedList<Coo> starts, LinkedList<Coo> ends,RECTANGLE bounds, double startWidth, double endWidth) {
+
+		final PathGame.COST cm = new PathGame.COST() {
+
+			@Override
+			public double getCost(int fromX, int fromY, int toX, int toY) {
+
+				if (!bounds.holdsPoint(toX, toY))
+					return 50;
+
+				if (m.topology.MOUNTAIN.is(toX, toY))
+					return 20;
+
+				if (m.topology.ROCK.is(toX, toY))
+					return 20;
+
+				if (!polly.isEdge(toX, toY))
+					return 2.0;
+
+				if (TERRAIN().WATER.SHALLOW.is(toX, toY))
+					return 0.5;
+				
+				double mul = util.checker.is(toX, toY) ? 1.0 : 1.0;
+				
+				return mul; 
+
+			}
+		};
+		
+		LinkedList<Coo> flood = new LinkedList<>();
+		
+		while(!starts.isEmpty()) {
+			
+			Coo s = starts.removeFirst();
+			Coo e = ends.removeFirst();
+			ends.add(e);
+			if (GUTIL.astar().getShortest(p, cm, s.x(), s.y(), e.x(), e.y())) {
+//				double dW = (endWidth - startWidth) / p.getLength();
+//				if (endWidth == startWidth)
+//					dW = 0;
+//				double w = startWidth;
+				do {
+					if (!util.checker.is(p)) {
+						//util.fer.set(p, 1.0);
+						util.checker.set(p, true);
+					}else if (!TERRAIN().WATER.SHALLOW.is(p)){
+						//util.fer.increment(p, w); 
+					}
+					//w += dW;
+					
+				} while (p.setNext());
+			}else {
+				LOG.ln("nono");
+			}
+			flood.add(s);
+			
+		}
+		
+		
+		GUTIL.flooder().init(this);
+		
+		while(!flood.isEmpty()) {
+			
+			Coo s = flood.removeFirst();
+			GUTIL.flooder().pushSloppy(s, 0);
+			
+		}
+
+		while (GUTIL.flooder().hasMore()) {
+			PathTile t = GUTIL.flooder().pollSmallest();
+			TERRAIN().WATER.SHALLOW.placeRaw(t.x(), t.y());
+			double v = t.getValue();
+
+			if (v >= t.getValue2()) {
+				continue;
+			}
+
+			for (int i = 0; i < DIR.ALL.size(); i++) {
+				
+				
+				DIR d = DIR.ALL.get(i);
+				int x = d.x() + t.x();
+				int y = d.y() + t.y();
+				
+				if (!IN_BOUNDS(x, y))
+					continue;
+				
+				if (util.checker.is(t, d)) {
+					GUTIL.flooder().pushSmaller(x, y, 0);
+				}
+
+			}
+		}
+		
+		GUTIL.flooder().done();
+		
+
+	}
+
+
+}
+=== GeneratorRiverSmall.java ===
+package settlement.tilemap.generator;
+
+import static settlement.main.SETT.GRID;
+import static settlement.main.SETT.IN_BOUNDS;
+import static settlement.main.SETT.TERRAIN;
+import static settlement.main.SETT.THEIGHT;
+import static settlement.main.SETT.TILE_MAP;
+import static settlement.main.SETT.TWIDTH;
+import static settlement.main.SettlementGrid.QUAD_QUATER;
+import static settlement.main.SettlementGrid.QUAD_SIZE;
+
+import settlement.main.CapitolArea;
+import settlement.main.SETT;
+import settlement.main.SettlementGrid;
+import settlement.tilemap.TileMap;
+import snake2d.LOG;
+import snake2d.PathGame;
+import snake2d.PathTile;
+import snake2d.util.datatypes.COORDINATE;
+import snake2d.util.datatypes.Coo;
+import snake2d.util.datatypes.DIR;
+import snake2d.util.datatypes.RECTANGLE;
+import snake2d.util.rnd.HeightMap;
+import snake2d.util.rnd.Polymap;
+import snake2d.util.sets.LinkedList;
+import util.GUTIL;
+import world.WORLD;
+
+class GeneratorRiverSmall {
+
+	private final HeightMap height;
+	private final TileMap m;
+	private final int width;
+	private final GeneratorUtil util;
+	private final Polymap polly;
+	
+	private final PathGame.PathFancy p = new PathGame.PathFancy(5000);
+
+	GeneratorRiverSmall(CapitolArea area, GeneratorUtil util) {
+
+		util.checker.init();
+		
+		this.util = util;
+		polly = util.polly;
+		height = util.height;
+		this.m = TILE_MAP();
+		width = 1;
+		for (int i = 0; i < GRID.tiles().size(); i++) {
+			SettlementGrid.Tile ut = GRID.tile(i);
+			build(area.ts().get(i), ut);
+		}
+		
+		GUTIL.flooder().init(this);
+		
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			if (util.checker.is(c)) {
+				GUTIL.flooder().pushSloppy(c, 0);
+				double h = 1+util.fer.get(c);
+				if (h < 0) {
+					h = 0;
+				}
+					
+				h = Math.sqrt(h/width);
+				GUTIL.flooder().setValue2(c, h*4);
+				//util.fer.set(c, 0);
+				
+			}
+		}
+		
+		while (GUTIL.flooder().hasMore()) {
+			PathTile t = GUTIL.flooder().pollSmallest();
+			TERRAIN().WATER.SHALLOW.placeRaw(t.x(), t.y());
+			//GROUND().fertilityGet(0.5).placeRaw(t.x(), t.y());
+			
+			double v = t.getValue();
+			
+
+			if (v >= t.getValue2()) {
+				continue;
+			}
+			
+			for (int i = 0; i < DIR.ALL.size(); i++) {
+				
+				
+				DIR d = DIR.ALL.get(i);
+				int x = d.x() + t.x();
+				int y = d.y() + t.y();
+				
+				if (!IN_BOUNDS(x, y))
+					continue;
+				
+				v = d.tileDistance();
+				v *= 1+Math.pow(height.get(x, y), 4)*1.5;
+				v += t.getValue();
+				if (TERRAIN().MOUNTAIN.is(x, y))
+					v += 2;
+				if (v >= t.getValue2())
+					continue;
+				if (GUTIL.flooder().pushSmaller(x, y, (float) v) != null) {
+					GUTIL.flooder().setValue2(x, y, t.getValue2());
+				}
+
+			}
+		}
+		
+		GUTIL.flooder().done();
+		
+	}
+	
+
+
+	private void build(COORDINATE wtt, SettlementGrid.Tile ut) {
+
+		if (!WORLD.WATER().RIVER_SMALL.is(wtt))
+			return;
+
+		for (int i = 0; i < DIR.ORTHO.size(); i++) {
+			DIR dStart = DIR.ORTHO.get(i);
+			if (WORLD.WATER().has.is(wtt, dStart)) {
+				int startX = ut.coo(dStart).x();
+				int startY = ut.coo(dStart).y();
+
+				for (int j = i + 1; j < DIR.ORTHO.size(); j++) {
+					DIR dEnd = DIR.ORTHO.get(j);
+					if (WORLD.WATER().has.is(wtt, dEnd)) {
+						int endX = ut.coo(dEnd).x();
+						int endY = ut.coo(dEnd).y();
+						pave(positions(startX, startY, dStart, false), positions(endX, endY, dEnd, false), ut.bounds, 1, 1.0);
+					}
+				}
+			}
+
+		}
+
+	}
+
+	private LinkedList<Coo> positions(int x, int y, DIR d, boolean delta){
+
+		
+		if (x < 0) {
+			x = 0;
+		}
+		if (x >= TWIDTH) {
+			x = TWIDTH-1;
+		}
+		if (y < 0) {
+			y = 0;
+		}
+		if (y >= THEIGHT) {
+			y = THEIGHT-1;
+		}
+		
+		int start = delta ? QUAD_QUATER : 0;
+		int width = this.width;
+		if (delta)
+			width*=2;
+		
+		final LinkedList<Coo> res = new LinkedList<>();
+		if (d.x() != 0) {
+			for (int i = start; i < QUAD_SIZE*2 && res.size() < width; i++ ) {
+				if (IN_BOUNDS(x, y+i) && polly.isEdge(x, y+i)) {
+					res.add(new Coo(x, y+i));
+				}
+				if (IN_BOUNDS(x, y-i) && polly.isEdge(x, y-i)) {
+					res.add(new Coo(x, y-i));
+				}
+			}
+		}else {
+			for (int i = start; i < QUAD_SIZE*2 && res.size() < width; i++ ) {
+				if (IN_BOUNDS(x+i, y) && polly.isEdge(x+i, y)) {
+					res.add(new Coo(x+i, y));
+				}
+				if (IN_BOUNDS(x-i, y) && polly.isEdge(x-i, y)) {
+					res.add(new Coo(x-i, y));
+				}
+			}
+		}
+		return res;
+		
+		
+	}
+	
+	private void pave(LinkedList<Coo> starts, LinkedList<Coo> ends,RECTANGLE bounds, double startWidth, double endWidth) {
+
+		final PathGame.COST cm = new PathGame.COST() {
+
+			@Override
+			public double getCost(int fromX, int fromY, int toX, int toY) {
+
+				if (!bounds.holdsPoint(toX, toY))
+					return 50;
+
+				if (m.topology.MOUNTAIN.is(toX, toY))
+					return 20;
+
+				if (m.topology.ROCK.is(toX, toY))
+					return 20;
+
+				if (!polly.isEdge(toX, toY))
+					return 2.0;
+
+				if (TERRAIN().WATER.SHALLOW.is(toX, toY))
+					return 0.5;
+				
+				double mul = util.checker.is(toX, toY) ? 1.0 : 1.0;
+				
+				return mul; 
+
+			}
+		};
+		
+		LinkedList<Coo> flood = new LinkedList<>();
+		
+		while(!starts.isEmpty()) {
+			
+			Coo s = starts.removeFirst();
+			Coo e = ends.removeFirst();
+			ends.add(e);
+			if (GUTIL.astar().getShortest(p, cm, s.x(), s.y(), e.x(), e.y())) {
+//				double dW = (endWidth - startWidth) / p.getLength();
+//				if (endWidth == startWidth)
+//					dW = 0;
+//				double w = startWidth;
+				do {
+					if (!util.checker.is(p)) {
+						//util.fer.set(p, 1.0);
+						util.checker.set(p, true);
+					}else if (!TERRAIN().WATER.SHALLOW.is(p)){
+						//util.fer.increment(p, w); 
+					}
+					//w += dW;
+					
+				} while (p.setNext());
+			}else {
+				LOG.ln("nono");
+			}
+			flood.add(s);
+			
+		}
+		
+		
+		GUTIL.flooder().init(this);
+		
+		while(!flood.isEmpty()) {
+			
+			Coo s = flood.removeFirst();
+			GUTIL.flooder().pushSloppy(s, 0);
+			
+		}
+
+		while (GUTIL.flooder().hasMore()) {
+			PathTile t = GUTIL.flooder().pollSmallest();
+			TERRAIN().WATER.SHALLOW.placeRaw(t.x(), t.y());
+			double v = t.getValue();
+
+			if (v >= t.getValue2()) {
+				continue;
+			}
+
+			for (int i = 0; i < DIR.ALL.size(); i++) {
+				
+				
+				DIR d = DIR.ALL.get(i);
+				int x = d.x() + t.x();
+				int y = d.y() + t.y();
+				
+				if (!IN_BOUNDS(x, y))
+					continue;
+				
+				if (util.checker.is(t, d)) {
+					GUTIL.flooder().pushSmaller(x, y, 0);
+				}
+
+			}
+		}
+		
+		GUTIL.flooder().done();
+		
+
+	}
+
+
+}
+=== GeneratorRoads.java ===
+ package settlement.tilemap.generator;
+
+import static settlement.main.SETT.TERRAIN;
+
+import game.GAME;
+import settlement.entry.EntryPoints;
+import settlement.entry.EntryPoints.EntryPoint;
+import settlement.main.CapitolArea;
+import settlement.main.SETT;
+import snake2d.PathGame;
+import snake2d.PathTile;
+import snake2d.PathUtilOnline.Flooder;
+import snake2d.util.datatypes.COORDINATE;
+import snake2d.util.datatypes.Coo;
+import snake2d.util.datatypes.DIR;
+import snake2d.util.misc.CLAMP;
+import snake2d.util.rnd.Polymap;
+import snake2d.util.rnd.RND;
+import snake2d.util.sets.Bitmap2D;
+import snake2d.util.sets.LinkedList;
+import util.GUTIL;
+import world.WORLD;
+import world.map.road.WTRAV;
+
+final class GeneratorRoads {
+
+	private final Bitmap2D edge = new Bitmap2D(SETT.TILE_BOUNDS, false);
+	private final PathGame.PathFancy path = new PathGame.PathFancy(5000);
+	private final EntryPoints ees = SETT.ENTRY().points;
+	
+	final PathGame.COST cm = new PathGame.COST() {
+
+		@Override
+		public double getCost(int fromX, int fromY, int toX, int toY) {
+			
+			if (SETT.TERRAIN().WATER.BRIDGE.is(toX, toY))
+				return 0.2;
+			
+			if (!SETT.TERRAIN().get(toX, toY).clearing().isEasilyCleared()) {
+				return 25;
+			}
+			
+			if (GUTIL.flooder().getValue2(toX, toY) != 0)
+				return 10;
+			
+			if (SETT.TERRAIN().get(toX, toY) != SETT.TERRAIN().NADA) {
+				return 2;
+			}
+			
+			if (!edge.is(toX, toY))
+				return 2;
+			
+			if (SETT.FLOOR().getter.get(toX, toY) != null)
+				return 0.2;
+			
+			return 1;
+			
+		}
+	};
+	
+	GeneratorRoads(CapitolArea area){
+		
+		{
+			Polymap polly = new Polymap(SETT.TWIDTH, SETT.THEIGHT, 8, 1);
+			for (COORDINATE c : SETT.TILE_BOUNDS) {
+				edge.set(c, polly.isEdge(c.x(), c.y()));
+				SETT.MAINTENANCE().disabled.set(c, false);
+			}
+		}
+		
+		boolean[] isToActivate = new boolean[ees.all().size()];
+		LinkedList<EntryPoint> toActivate = new LinkedList<>();
+		LinkedList<EntryPoint> toFindOther = new LinkedList<>();
+		for (EntryPoint e : ees.all()) {
+			
+			int wx = area.tiles().x1()+e.wCooD().x();
+			int wy = area.tiles().y1()+e.wCooD().y();
+			
+
+			if (WORLD.PATH().map.can(wx, wy, e.dirOut)) {
+				
+				if (WTRAV.isGoodLandTile(wx, wy)) {
+					isToActivate[e.index()] = true;
+					toActivate.add(e);
+				}else {
+					toFindOther.add(e);
+				}
+			}
+			
+		}
+
+		for (EntryPoint notFindable : toFindOther) {
+			
+			double dist = Double.MAX_VALUE;
+			EntryPoint best = null;
+			
+			int fx = area.tiles().x1()+notFindable.wCooD().x()+notFindable.dirOut.x();
+			int fy = area.tiles().y1()+notFindable.wCooD().y()+notFindable.dirOut.y();
+
+			
+			for (EntryPoint e : ees.all()) {
+				
+				if (e == notFindable)
+					continue;
+				
+				int wx = area.tiles().x1()+e.wCooD().x();
+				int wy = area.tiles().y1()+e.wCooD().y();
+				
+				if (WTRAV.isGoodLandTile(wx, wy)) {
+					double d = e.distanceValue(fx, fy);
+					if (d < dist) {
+						best = e;
+						dist = d;
+					}
+				}				
+			}
+			
+			if (best != null && !isToActivate[best.index()]) {
+				isToActivate[best.index()] = true;
+				toActivate.add(best);
+			}
+		}
+		
+		if (!area.isBattle && toActivate.size() == 0)
+			GAME.Warn("No active entry points exist");
+		
+		for (EntryPoint e : toActivate) {
+			adjust(e);
+		}
+		
+		Flooder f = GUTIL.flooder();
+		
+		{
+			f.init(this);
+			for (COORDINATE c : SETT.TILE_BOUNDS) {
+				if (!SETT.TERRAIN().get(c.x(), c.y()).clearing().isEasilyCleared()) {
+					f.pushSloppy(c, 0);
+					f.setValue2(c, 1);
+				}else
+					f.setValue2(c, 0);
+			}
+			
+			while(f.hasMore()) {
+				PathTile t = f.pollSmallest();
+				for (DIR d : DIR.ALL) {
+					if (SETT.IN_BOUNDS(t, d))
+						f.setValue2(t.x(), t.y(), d, 1);
+				}
+			}
+			f.done();
+		}
+		
+		Coo start = new Coo(SETT.TWIDTH/2, SETT.THEIGHT/2);
+		{
+			f.init(this);
+			f.pushSloppy(SETT.TWIDTH/2, SETT.THEIGHT/2, 0);
+			
+			while(f.hasMore()) {
+				PathTile t = f.pollSmallest();
+				
+				if (cm.getCost(0, 0, t.x(), t.y()) < 2) {
+					start.set(t);
+					break;
+				}
+				
+				for (DIR d : DIR.ORTHO) {
+					if (SETT.IN_BOUNDS(t, d))
+						f.pushSmaller(t, d, t.getValue()+d.tileDistance());
+				}
+				
+			}
+			f.done();
+		}
+		
+		if (!area.isBattle && toActivate.size() == 0)
+			System.err.println("The city map did not generate any roads, and the city will be unplayable. Please send the save to info@songsofsyx.com");
+		
+		for (EntryPoint e : toActivate) {
+			road(start, e.coo());
+		}
+		
+		
+		
+		
+	}
+	
+	private void road(COORDINATE from, COORDINATE to) {
+		
+		int ox = from.x();
+		int oy = to.x();
+		if (GUTIL.pathTools().astar.getShortest(path, cm, from.x(), from.y(), to.x(), to.y())) {
+			while(true) {
+				place(path.x(), path.y(), ox, oy);
+				place(ox, oy, path.x(), path.y());
+				ox = path.x();
+				oy = path.y();
+				if (!path.setNext())
+					break;
+			}
+			place(from.x(), from.y(), from.x(), from.y());
+			place(to.x(), to.y(), to.x(), to.y());
+		}
+		
+	}
+	
+	private static void place(int tx, int ty, int ox, int oy) {
+
+		if (SETT.TERRAIN().WATER.is.is(tx, ty)) {
+			placeWater(tx, ty, ox, oy);
+		}else {
+			placeRoad(tx, ty);
+			for (DIR d : DIR.ALL) {
+				if (!SETT.TERRAIN().WATER.is.is(tx, ty, d)) {
+					placeRoad(tx+d.x(), ty+d.y());
+				}
+			}
+		}
+		
+		
+		
+	}
+	
+	private static void placeWater(int tx, int ty, int ox, int oy){
+		if (SETT.IN_BOUNDS(tx, ty)) {
+			if (TERRAIN().WATER.SHALLOW.is(tx, ty) && RND.oneIn(8))
+				TERRAIN().NADA.placeRaw(tx, ty);
+			else if (TERRAIN().WATER.DEEP.is(tx, ty)) {
+				TERRAIN().WATER.BRIDGE.placeRaw(tx, ty);
+				
+				for (DIR d : DIR.ORTHO){
+					if (RND.oneIn(16) && TERRAIN().WATER.DEEP.is(tx+d.x(), ty+d.y()))
+						TERRAIN().WATER.BRIDGE.placeRaw(tx+d.x(), ty+d.y());
+				}
+			}
+			if (TERRAIN().WATER.DEEP.is(tx, oy))
+				TERRAIN().WATER.BRIDGE.placeRaw(tx, oy);
+			if (TERRAIN().WATER.DEEP.is(ox, ty))
+				TERRAIN().WATER.BRIDGE.placeRaw(ox, ty);
+		}
+	}
+	
+	private static void placeRoad(int tx, int ty) {
+		if (SETT.IN_BOUNDS(tx, ty) && !SETT.TERRAIN().WATER.is.is(tx, ty)) {
+			SETT.TERRAIN().NADA.placeFixed(tx, ty);
+			SETT.FLOOR().mainStartRoad.placeFixed(tx, ty);
+			//SETT.FLOOR().degrade.set(tx, ty, 1.0);
+		}
+		
+	}
+	
+	private void adjust(EntryPoint e){
+		
+		double bestV = Double.MAX_VALUE;
+		final int ox = e.body.cX();
+		final int oy = e.body.cY();
+		final Coo best = new Coo(ox, oy);
+		
+		final Coo start = new Coo();
+		
+		for (COORDINATE c : e.body) {
+			start.set(c);
+			break;
+		}
+
+		for (COORDINATE c : e.body) {
+			
+			if (SETT.TERRAIN().get(c.x(), c.y()) != SETT.TERRAIN().NADA) {
+				if (start.isSameAs(c)) {
+					continue;
+				}
+				
+				int cx = (start.x()+c.x())/2;
+				int cy = (start.y()+c.y())/2;
+				
+				int size = Math.abs(start.x()-c.x()) + Math.abs(start.y()-c.y());
+				size = CLAMP.i(size, 0, 8);
+				int dist = Math.abs(cx-ox) + Math.abs(cy-oy);
+				
+				double v = dist;
+				v /= (size+1);
+				if (v < bestV) {
+					bestV = v;
+					best.set(cx, cy);
+				}
+				start.set(c);
+			}
+			
+		}
+		
+		ees.map.set(best, true);
+		
+		
+	}
+	
+	
+	
+}
+=== GeneratorTests.java ===
+package settlement.tilemap.generator;
+
+import static settlement.main.SETT.TERRAIN;
+import static settlement.main.SETT.THEIGHT;
+import static settlement.main.SETT.TWIDTH;
+
+import settlement.main.SETT;
+import snake2d.SPRITE_RENDERER;
+import snake2d.util.color.COLOR;
+import snake2d.util.color.OPACITY;
+import snake2d.util.color.OpacityImp;
+import snake2d.util.gui.renderable.RENDEROBJ;
+import snake2d.util.misc.ACTION;
+import snake2d.util.misc.CLAMP;
+import snake2d.util.rnd.HeightMap;
+import util.data.DOUBLE.DOUBLE_MUTABLE;
+import util.gui.slider.GGaugeMutable;
+import view.interrupter.ISidePanel;
+import view.main.VIEW;
+import view.sett.IDebugPanelSett;
+
+public final class GeneratorTests {
+
+	private static Debug debug;
+	
+	public GeneratorTests() {
+		IDebugPanelSett.add("terrain test", new ACTION() {
+			
+			@Override
+			public void exe() {
+				if (debug == null)
+					debug = new Debug();
+				VIEW.s().panels.add(debug, true);
+			}
+		});
+		
+		IDebugPanelSett.add("Growth Test", new ACTION() {
+			
+			@Override
+			public void exe() {
+				for (int y = 0; y < THEIGHT; y++) {
+					for (int x = 0; x < TWIDTH; x++) {
+						if (SETT.TILE_MAP().growth.current(x, y) != SETT.TILE_MAP().growth.nothing) {
+							TERRAIN().NADA.placeFixed(x, y);
+							SETT.TILE_MAP().growth.nothing.set(x, y, 0);
+						}
+					}
+				}
+				new GeneratorGrowth();
+				for (int y = 0; y < THEIGHT; y++) {
+					for (int x = 0; x < TWIDTH; x++) {
+						SETT.TERRAIN().get(x, y).placeFixed(x, y);
+						SETT.PATH().availability.updateAvailability(x, y);
+					}
+				}
+			}
+		});
+		
+		IDebugPanelSett.add("Generate Road", new ACTION() {
+			
+			@Override
+			public void exe() {
+				for (int y = 0; y < THEIGHT; y++) {
+					for (int x = 0; x < TWIDTH; x++) {
+						SETT.FLOOR().clearer.clear(x, y);
+					}
+				}
+				new GeneratorRoads(SETT.WORLD_AREA());
+				
+			}
+		});
+		
+//		IDebugPanelSett.add("Generate River", new ACTION() {
+//			
+//			@Override
+//			public void exe() {
+//				for (int y = 0; y < THEIGHT; y++) {
+//					for (int x = 0; x < TWIDTH; x++) {
+//						SETT.TERRAIN().NADA.placeFixed(x, y);
+//					}
+//				}
+//				new GeneratorRiver(SETT.WORLD_AREA());
+//				
+//			}
+//		});
+		
+	}
+	
+	private static class Debug extends ISidePanel {
+		
+		final int size = 128;
+		final int scale = 4;
+		HeightMap ferMap = new HeightMap(size, size, 32, 2);
+		final HeightMap height = new HeightMap(size, size, 128, 4);
+		double base2 = 1;
+		double base = 0;
+		
+		private byte[][] res = new byte[size][size];
+		private final OpacityImp o = new OpacityImp(0);
+		Debug(){
+			
+			section.add(new RENDEROBJ.RenderImp(size*scale) {
+				
+				@Override
+				public void render(SPRITE_RENDERER r, float ds) {
+					
+					for (int y = 0; y < size; y++) {
+						for (int x = 0; x < size; x++) {
+							int px = body.x1() + x*scale;
+							int py = body.y1() + y*scale;
+							o.set(res[y][x]&0x0FF);
+							o.bind();
+							COLOR.WHITE100.render(r, px, px+scale, py, py+scale);
+							//CORE.renderer().renderParticle(px, py);
+						}
+					}
+					OPACITY.unbind();
+					
+				}
+			});
+			
+			GGaugeMutable g;
+			
+			g = new GGaugeMutable(new DOUBLE_MUTABLE() {
+				
+				@Override
+				public double getD() {
+					return base;
+				}
+				
+				@Override
+				public DOUBLE_MUTABLE setD(double d) {
+					base = d;
+					fixbase();
+					return this;
+				}
+			}, 200);
+			section.addDown(8, g);
+			
+			g = new GGaugeMutable(new DOUBLE_MUTABLE() {
+				
+				@Override
+				public double getD() {
+					return base2;
+				}
+				
+				@Override
+				public DOUBLE_MUTABLE setD(double d) {
+					base2 = d;
+					fixbase2(base2);
+					return this;
+				}
+			}, 200);
+			section.addDown(8, g);
+			
+			titleSet("");
+			
+			
+		}
+		
+		private void fixbase() {
+			for (int y = 0; y < size; y++) {
+				for (int x = 0; x < size; x++) {
+					double f = ferMap.get(x, y);
+					double h = height.get(x, y);
+					base = CLAMP.d(base, 0, 1);
+					f = GeneratorFertilityInit.get(base, f, h);
+					res[y][x] = (byte) (0x0FF*CLAMP.d(f, 0, 1));
+				}
+			}
+		}
+		
+		private void fixbase2(double base) {
+			base *= 0.8;
+			
+			for (int y = 0; y < size; y++) {
+				for (int x = 0; x < size; x++) {
+					double f = height.get(x, y);
+					f = Math.pow(f, 1 + 8*(1-base));
+					//f = Math.pow(f, 1 + (1-base));
+					
+					f = CLAMP.d(base + f, 0, 1);
+					f -= 0.2*ferMap.get(x, y);
+					res[y][x] = (byte) (0x0FF*CLAMP.d(f, 0, 1));
+				}
+			}
+			
+		}
+	}
+	
+}
+=== GeneratorUtil.java ===
+package settlement.tilemap.generator;
+
+import static settlement.main.SETT.THEIGHT;
+import static settlement.main.SETT.TWIDTH;
+
+import init.paths.PATHS;
+import settlement.main.SETT;
+import snake2d.util.file.Json;
+import snake2d.util.map.MAP_BOOLEANE;
+import snake2d.util.map.MAP_BOOLEANE.BooleanMapE;
+import snake2d.util.map.MAP_DOUBLEE;
+import snake2d.util.rnd.HeightMap;
+import snake2d.util.rnd.Polymap;
+
+class GeneratorUtil {
+
+	final HeightMap height = new HeightMap(TWIDTH, THEIGHT, 128, 4);
+	final FertilityTmp fer = new FertilityTmp();
+	final Polymap polly = new Polymap(TWIDTH, THEIGHT);
+	final Json json;
+	final Checker checker = new Checker();
+	
+	GeneratorUtil() {
+		json = new Json(PATHS.CONFIG().init.gets("GenerationSettlement")).json("GENERATION");
+	}
+	
+	static class Checker extends BooleanMapE {
+
+		private final short[] checks;
+		private short sI = 0;
+		
+		public Checker() {
+			super(TWIDTH, THEIGHT);
+			checks = new short[THEIGHT*TWIDTH];
+		}
+
+		@Override
+		public MAP_BOOLEANE set(int tile, boolean value) {
+			checks[tile] = (short) (value ? sI : sI-1);
+			return this;
+			
+		}
+
+		@Override
+		public boolean is(int tile) {
+			return checks[tile] == sI;
+		}
+		
+		void init() {
+			sI++;
+		}
+		
+	}
+	
+	static class FertilityTmp implements MAP_DOUBLEE{
+
+		private double[][] fer = new double[SETT.TWIDTH][SETT.TWIDTH];
+
+		private FertilityTmp() {
+
+		}
+
+		@Override
+		public double get(int x, int y) {
+			if (SETT.TILE_BOUNDS.holdsPoint(x, y))
+				return fer[y][x];
+			return 0;
+		}
+
+		@Override
+		public double get(int tile) {
+			throw new RuntimeException();
+		}
+
+		@Override
+		public MAP_DOUBLEE set(int tile, double value) {
+			throw new RuntimeException();
+		}
+
+		@Override
+		public MAP_DOUBLEE set(int tx, int ty, double value) {
+			if (SETT.TILE_BOUNDS.holdsPoint(tx, ty))
+				fer[ty][tx] = value;
+			return this;
+		}
+		
+		public void target(int tx, int ty, double value, double delta) {
+			fer[ty][tx] = value*delta + (1.0-delta)*fer[ty][tx];
+		}
+	}
+	
+
+	
+}
+=== GeneratorWaterFin.java ===
+package settlement.tilemap.generator;
+
+import static settlement.main.SETT.IN_BOUNDS;
+import static settlement.main.SETT.TERRAIN;
+
+import settlement.main.CapitolArea;
+import settlement.main.SETT;
+import snake2d.PathTile;
+import snake2d.util.datatypes.COORDINATE;
+import snake2d.util.datatypes.DIR;
+import snake2d.util.misc.CLAMP;
+import snake2d.util.rnd.RND;
+import util.GUTIL;
+
+class GeneratorWaterFin {
+
+
+
+	GeneratorWaterFin(CapitolArea area, GeneratorUtil util) {
+
+		addDepth(area, util);
+		
+	}
+	
+	private void addDepth(CapitolArea area, GeneratorUtil util) {
+		GUTIL.flooder().init(this);
+		
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			if (!TERRAIN().WATER.SHALLOW.is(c)) {
+				GUTIL.flooder().pushSloppy(c, 0);
+				GUTIL.flooder().setValue2(c, 1+ RND.rExpo()*50);
+			}
+		}
+		
+		while(GUTIL.flooder().hasMore()) {
+			
+			PathTile t = GUTIL.flooder().pollSmallest();
+			double v2 = t.getValue();
+			
+			if (TERRAIN().WATER.SHALLOW.is(t)) {
+				if (v2 <  4) {
+					TERRAIN().NADA.placeRaw(t.x(), t.y());
+				}else {
+					double v = v2*(Math.pow(CLAMP.d(util.height.get(t), 0, 1), 1.7));
+					if (v > 4)
+						TERRAIN().WATER.DEEP.placeRaw(t.x(), t.y());
+				}
+				
+			}
+			
+			for (DIR d : DIR.ALL) {
+				
+				int x = t.x() + d.x();
+				int y = t.y() + d.y();
+				if (IN_BOUNDS(x, y)) {
+					double v = v2;
+					if (v2 >= 4) {
+						v += d.tileDistance();
+					}else {
+						v += d.tileDistance()*t.getValue2();
+					}
+					if (v > 0) {
+						if (GUTIL.flooder().pushSmaller(x, y, v) != null) {
+							GUTIL.flooder().setValue2(x, y, t.getValue2());
+						}
+					}
+					
+					
+				}
+				
+			}
+			
+		}
+		
+		GUTIL.flooder().done();
+		
+		//fixWays(area, util);
+		
+		SETT.TERRAIN().WATER.groundWater.clear();
+		GUTIL.flooder().init(this);
+		for (COORDINATE c : SETT.TILE_BOUNDS) {
+			if (TERRAIN().WATER.SHALLOW.is(c)) {
+				GUTIL.flooder().pushSloppy(c, 0);
+			}
+		}
+		while(GUTIL.flooder().hasMore()) {
+			PathTile t = GUTIL.flooder().pollSmallest();
+			if (t.getValue() > 8)
+				break;
+			SETT.TERRAIN().WATER.groundWater.set(t, true);
+			for (DIR d : DIR.ALL) {
+				if (SETT.IN_BOUNDS(t, d))
+					GUTIL.flooder().pushSmaller(t, d, t.getValue()+d.tileDistance());
+			}
+		}
+		
+		GUTIL.flooder().done();
+	}
+
+
+
+
+}

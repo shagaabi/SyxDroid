@@ -1,0 +1,156 @@
+package com.syx.android;
+
+import android.opengl.GLES30;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.HashSet;
+import java.util.Set;
+
+/** GLES 3 indexed mesh. All calls must run on the current EGL context thread. */
+public final class SyxMesh {
+    public static final class Attribute {
+        public final int index, size, type, strideBytes, offsetBytes;
+        public final boolean normalized, integer;
+
+        public Attribute(int index, int size, int type, boolean normalized,
+                         boolean integer, int strideBytes, int offsetBytes) {
+            if (index < 0 || size < 1 || size > 4 || strideBytes <= 0 || offsetBytes < 0
+                    || offsetBytes >= strideBytes) {
+                throw new IllegalArgumentException("Invalid vertex attribute layout");
+            }
+            this.index = index;
+            this.size = size;
+            this.type = type;
+            this.normalized = normalized;
+            this.integer = integer;
+            this.strideBytes = strideBytes;
+            this.offsetBytes = offsetBytes;
+        }
+    }
+
+    private final int vao, vertexBuffer, indexBuffer, indexCount, indexType;
+    private boolean disposed;
+
+    public SyxMesh(ByteBuffer vertexBytes, ByteBuffer indexBytes, int indexCount,
+                   Attribute[] attributes, int indexType) {
+        if (vertexBytes == null || indexBytes == null || attributes == null
+                || attributes.length == 0 || indexCount <= 0) {
+            throw new IllegalArgumentException("Mesh buffers, attributes and index count are required");
+        }
+        if (indexType != GLES30.GL_UNSIGNED_BYTE && indexType != GLES30.GL_UNSIGNED_SHORT
+                && indexType != GLES30.GL_UNSIGNED_INT) {
+            throw new IllegalArgumentException("Unsupported index type");
+        }
+        int indexSize = indexType == GLES30.GL_UNSIGNED_BYTE ? 1
+                : indexType == GLES30.GL_UNSIGNED_SHORT ? 2 : 4;
+        if (indexBytes.remaining() < (long) indexCount * indexSize) {
+            throw new IllegalArgumentException("Index buffer is too small");
+        }
+        int vertexSize = vertexBytes.remaining();
+        Set<Integer> locations = new HashSet<>();
+        for (Attribute a : attributes) {
+            if (a == null || !locations.add(a.index)) throw new IllegalArgumentException("Null or duplicate attribute");
+            int componentBytes = componentBytes(a.type);
+            if (a.offsetBytes + (long) a.size * componentBytes > a.strideBytes) {
+                throw new IllegalArgumentException("Attribute exceeds its vertex stride");
+            }
+            if (vertexSize < a.strideBytes) throw new IllegalArgumentException("Vertex buffer is smaller than one vertex");
+        }
+
+        ByteBuffer vertices = directCopy(vertexBytes);
+        ByteBuffer indices = directCopy(indexBytes);
+        this.indexCount = indexCount;
+        this.indexType = indexType;
+
+        int[] id = new int[1];
+        GLES30.glGenVertexArrays(1, id, 0);
+        vao = id[0];
+        if (vao == 0) throw new IllegalStateException("glGenVertexArrays returned 0");
+        GLES30.glGenBuffers(1, id, 0);
+        vertexBuffer = id[0];
+        if (vertexBuffer == 0) {
+            GLES30.glDeleteVertexArrays(1, new int[]{vao}, 0);
+            throw new IllegalStateException("glGenBuffers returned 0 for vertex buffer");
+        }
+        GLES30.glGenBuffers(1, id, 0);
+        indexBuffer = id[0];
+        if (indexBuffer == 0) {
+            GLES30.glDeleteBuffers(1, new int[]{vertexBuffer}, 0);
+            GLES30.glDeleteVertexArrays(1, new int[]{vao}, 0);
+            throw new IllegalStateException("glGenBuffers returned 0 for index buffer");
+        }
+
+        GLES30.glBindVertexArray(vao);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vertexBuffer);
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, vertices.remaining(), vertices, GLES30.GL_STATIC_DRAW);
+        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+        GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, indices.remaining(), indices, GLES30.GL_STATIC_DRAW);
+        for (Attribute a : attributes) {
+            if (a.integer) {
+                GLES30.glVertexAttribIPointer(a.index, a.size, a.type, a.strideBytes, a.offsetBytes);
+            } else {
+                GLES30.glVertexAttribPointer(a.index, a.size, a.type, a.normalized,
+                        a.strideBytes, a.offsetBytes);
+            }
+            GLES30.glEnableVertexAttribArray(a.index);
+        }
+        GLES30.glBindVertexArray(0);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0);
+        checkGl("create indexed mesh");
+    }
+
+    private static int componentBytes(int type) {
+        switch (type) {
+            case GLES30.GL_BYTE: case GLES30.GL_UNSIGNED_BYTE: return 1;
+            case GLES30.GL_SHORT: case GLES30.GL_UNSIGNED_SHORT: return 2;
+            case GLES30.GL_INT: case GLES30.GL_UNSIGNED_INT: case GLES30.GL_FLOAT: return 4;
+            default: throw new IllegalArgumentException("Unsupported attribute type: " + type);
+        }
+    }
+
+    private static ByteBuffer directCopy(ByteBuffer source) {
+        ByteBuffer copy = ByteBuffer.allocateDirect(source.remaining()).order(ByteOrder.nativeOrder());
+        copy.put(source.duplicate()).flip();
+        return copy;
+    }
+
+    public void draw() { draw(GLES30.GL_TRIANGLES); }
+
+    public void draw(int mode) {
+        ensureAlive();
+        GLES30.glBindVertexArray(vao);
+        GLES30.glDrawElements(mode, indexCount, indexType, 0);
+        GLES30.glBindVertexArray(0);
+        checkGl("draw indexed mesh");
+    }
+
+    /** Kept for source compatibility; mismatched index types are rejected. */
+    public void draw(int mode, int requestedIndexType) {
+        if (requestedIndexType != indexType) throw new IllegalArgumentException("Index type differs from uploaded index buffer");
+        draw(mode);
+    }
+
+    public int getVertexArrayId() { ensureAlive(); return vao; }
+    public int getVertexBufferId() { ensureAlive(); return vertexBuffer; }
+    public int getIndexBufferId() { ensureAlive(); return indexBuffer; }
+    public int getIndexCount() { return indexCount; }
+
+    public void dispose() {
+        if (!disposed) {
+            GLES30.glDeleteBuffers(1, new int[]{indexBuffer}, 0);
+            GLES30.glDeleteBuffers(1, new int[]{vertexBuffer}, 0);
+            GLES30.glDeleteVertexArrays(1, new int[]{vao}, 0);
+            disposed = true;
+        }
+    }
+
+    private void ensureAlive() {
+        if (disposed) throw new IllegalStateException("Mesh has been disposed");
+    }
+
+    private static void checkGl(String operation) {
+        int error = GLES30.glGetError();
+        if (error != GLES30.GL_NO_ERROR) throw new IllegalStateException(operation
+                + " failed, GL error 0x" + Integer.toHexString(error));
+    }
+}
